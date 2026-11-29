@@ -223,11 +223,11 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Project data, checkpoints, offline wheelhouse, and planning artifacts
-data/
-checkpoints/
-wheelhouse/
-artifacts/
-scratch/
+/data/
+/checkpoints/
+/wheelhouse/
+/artifacts/
+/scratch/
 *.parquet
 *.ckpt
 *.pt

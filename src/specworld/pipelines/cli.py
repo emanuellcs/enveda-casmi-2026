@@ -8,10 +8,21 @@ import importlib.util
 import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from specworld import __version__
-from specworld.config import assert_rdkit_version, load_config, seed_everything
+from specworld.config import (
+    _read_yaml_mapping,
+    assert_rdkit_version,
+    deep_merge_dicts,
+    interpolate_env_vars,
+    load_config,
+    parse_cli_overrides,
+    seed_everything,
+)
+from specworld.data.schema import PrepareDataTaskConfig
+from specworld.pipelines.prepare_data import run_prepare_data
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,6 +44,41 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to base configuration YAML file.",
     )
     check_parser.add_argument(
+        "--override",
+        nargs="*",
+        default=(),
+        help="Optional dotted key=value configuration overrides.",
+    )
+
+    prep_parser = subparsers.add_parser(
+        "prepare-data",
+        help="Audit train.parquet, preprocess spectra, build 3-tier splits, and cache H(G) LMDB.",
+    )
+    prep_parser.add_argument(
+        "--base-config",
+        default="configs/base.yaml",
+        help="Path to base YAML configuration.",
+    )
+    prep_parser.add_argument(
+        "--config",
+        default="configs/data/curation.yaml",
+        help="Path to data curation YAML configuration.",
+    )
+    prep_parser.add_argument(
+        "--splits-config",
+        default="configs/data/splits_3tier.yaml",
+        help="Path to 3-tier + Lockbox splits YAML configuration.",
+    )
+    prep_parser.add_argument("--input", required=True, help="Path to raw train.parquet file.")
+    prep_parser.add_argument(
+        "--out", required=True, help="Output directory for prepared artifacts."
+    )
+    prep_parser.add_argument(
+        "--skip-lmdb",
+        action="store_true",
+        help="Skip building molecule_cache.lmdb during preparation.",
+    )
+    prep_parser.add_argument(
         "--override",
         nargs="*",
         default=(),
@@ -83,12 +129,39 @@ def _collect_env_report(config_path: str, overrides: Sequence[str]) -> dict[str,
     }
 
 
+def _run_prepare_data_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _read_yaml_mapping(args.base_config)
+    if args.config:
+        merged = deep_merge_dicts(merged, _read_yaml_mapping(args.config))
+    if args.splits_config:
+        merged = deep_merge_dicts(merged, _read_yaml_mapping(args.splits_config))
+    if args.override:
+        merged = deep_merge_dicts(merged, parse_cli_overrides(args.override))
+    cfg = PrepareDataTaskConfig.model_validate(interpolate_env_vars(merged))
+
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+
+    return run_prepare_data(
+        input_parquet=Path(args.input),
+        out_dir=Path(args.out),
+        curation_cfg=cfg.curation,
+        splits_cfg=cfg.splits,
+        seed=cfg.repro.seed,
+        build_lmdb=not bool(args.skip_lmdb),
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI entrypoint and return POSIX exit status."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.command == "check-env":
         report = _collect_env_report(args.config, args.override)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "prepare-data":
+        report = _run_prepare_data_cli(args)
         print(json.dumps(report, indent=2))
         return 0
     parser.error(f"Unknown command: {args.command}")

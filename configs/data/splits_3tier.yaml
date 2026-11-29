@@ -1,0 +1,8 @@
+splits:
+  tanimoto_threshold: 0.70
+  val_class1a_frac: 0.64
+  val_class1b_target: 500
+  val_class2_target: 1200
+  lockbox_np_target: 300
+  stage3_num_folds: 5
+  min_enveda_np_coverage_gate: 0.88

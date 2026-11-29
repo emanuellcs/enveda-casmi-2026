@@ -1,0 +1,16 @@
+curation:
+  max_precursor_margin_da: 2.0
+  merge_min_da: 0.002
+  merge_ppm: 10.0
+  prec_extract_min_da: 0.02
+  prec_extract_ppm: 25.0
+  noise_floor_primary: 0.002
+  noise_floor_relaxed: 0.0005
+  min_fragments_before_relax: 6
+  window_width_da: 50.0
+  top_per_window: 6
+  max_peaks_total: 128
+  min_train_fragments: 2
+  max_train_abs_ppm: 50.0
+  quality_flat_ppm: 5.0
+  quality_decay_ppm: 15.0
