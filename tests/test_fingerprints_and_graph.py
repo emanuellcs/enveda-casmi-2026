@@ -40,10 +40,10 @@ RUTIN_SMILES = (
 
 def test_fingerprint_4096_layout_packing_and_invariance() -> None:
     """Verify exact 4096-bit slice layout, 512-byte packing, and canonical invariance."""
-    assert MORGAN_R2_SLICE == slice(0, 1024)
-    assert MORGAN_R3_SLICE == slice(1024, 3072)
-    assert MACCS_SLICE == slice(3072, 3239)
-    assert RDKIT_PATH_SLICE == slice(3239, 4096)
+    assert slice(0, 1024) == MORGAN_R2_SLICE
+    assert slice(1024, 3072) == MORGAN_R3_SLICE
+    assert slice(3072, 3239) == MACCS_SLICE
+    assert slice(3239, 4096) == RDKIT_PATH_SLICE
     assert sum(slc.stop - slc.start for _, slc in FP_BLOCKS) == FP_TOTAL_BITS
 
     fp1 = compute_fingerprint_4096(CHRYSIN_SMILES)
