@@ -1,0 +1,13 @@
+repro:
+  seed: 42
+  deterministic: true
+
+runtime:
+  expected_rdkit_version: "2026.03.3"
+  num_workers: 2
+  omp_num_threads: 2
+
+paths:
+  data_dir: "${SPECWORLD_DATA_DIR}"
+  out_dir: "${SPECWORLD_OUT_DIR}"
+  cache_dir: "${SPECWORLD_OUT_DIR}/cache"
