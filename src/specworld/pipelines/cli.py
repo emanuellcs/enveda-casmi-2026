@@ -22,7 +22,9 @@ from specworld.config import (
     seed_everything,
 )
 from specworld.data.schema import PrepareDataTaskConfig
+from specworld.models.layers import WorldModelTaskConfig
 from specworld.pipelines.prepare_data import run_prepare_data
+from specworld.pipelines.train_world_model import run_train_world_model
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -79,6 +81,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip building molecule_cache.lmdb during preparation.",
     )
     prep_parser.add_argument(
+        "--override",
+        nargs="*",
+        default=(),
+        help="Optional dotted key=value configuration overrides.",
+    )
+
+    train_wm_parser = subparsers.add_parser(
+        "train-world-model",
+        help="Train or resume UnifiedWorldModel (Stage A pretraining or Stage B fine-tuning).",
+    )
+    train_wm_parser.add_argument(
+        "--base-config",
+        default="configs/base.yaml",
+        help="Path to base YAML configuration.",
+    )
+    train_wm_parser.add_argument(
+        "--config",
+        default="configs/models/world_model_stage_a.yaml",
+        help="Path to WorldModel YAML configuration.",
+    )
+    train_wm_parser.add_argument(
+        "--data-dir",
+        required=True,
+        help="Directory containing curated_spectra.parquet, molecules.parquet, and optional LMDB.",
+    )
+    train_wm_parser.add_argument(
+        "--out",
+        required=True,
+        help="Output checkpoint and summary directory.",
+    )
+    train_wm_parser.add_argument(
+        "--resume",
+        default="auto",
+        help="Resume policy ('auto', 'none', or explicit checkpoint path).",
+    )
+    train_wm_parser.add_argument(
+        "--init-ckpt",
+        default=None,
+        help="Optional warm-start checkpoint path (e.g. Stage A -> Stage B).",
+    )
+    train_wm_parser.add_argument(
+        "--device",
+        default=None,
+        help="Optional torch device override (e.g. 'cpu' or 'cuda:0').",
+    )
+    train_wm_parser.add_argument(
         "--override",
         nargs="*",
         default=(),
@@ -152,6 +200,27 @@ def _run_prepare_data_cli(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _run_train_world_model_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _read_yaml_mapping(args.base_config)
+    if args.config:
+        merged = deep_merge_dicts(merged, _read_yaml_mapping(args.config))
+    if args.override:
+        merged = deep_merge_dicts(merged, parse_cli_overrides(args.override))
+    cfg = WorldModelTaskConfig.model_validate(interpolate_env_vars(merged))
+
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+
+    return run_train_world_model(
+        data_dir=Path(args.data_dir),
+        out_dir=Path(args.out),
+        task_cfg=cfg,
+        resume=str(args.resume),
+        init_ckpt=args.init_ckpt,
+        device_str=args.device,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI entrypoint and return POSIX exit status."""
     parser = build_parser()
@@ -162,6 +231,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "prepare-data":
         report = _run_prepare_data_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "train-world-model":
+        report = _run_train_world_model_cli(args)
         print(json.dumps(report, indent=2))
         return 0
     parser.error(f"Unknown command: {args.command}")
