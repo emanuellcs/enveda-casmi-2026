@@ -64,9 +64,10 @@ def _collect_env_report(config_path: str, overrides: Sequence[str]) -> dict[str,
             device_count = int(torch.cuda.device_count())
             arch_list = list(torch.cuda.get_arch_list())
 
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     return {
         "package_version": __version__,
-        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "python_version": py_ver,
         "rdkit_version": rdkit_version,
         "torch_available": torch_available,
         "torch_version": torch_version,

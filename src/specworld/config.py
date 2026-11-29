@@ -9,15 +9,13 @@ import random
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypeVar, overload
+from typing import Any, overload
 
 import numpy as np
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from specworld import EXPECTED_RDKIT_VERSION
-
-TConfig = TypeVar("TConfig", bound="BaseConfig")
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
 _DEFAULT_ENV_VARS: dict[str, str] = {
@@ -145,7 +143,7 @@ def load_config(
 
 
 @overload
-def load_config(
+def load_config[TConfig: BaseConfig](
     task_config_path: str | Path | None = None,
     base_config_path: str | Path = "configs/base.yaml",
     overrides: Sequence[str] | None = None,
@@ -153,7 +151,7 @@ def load_config(
 ) -> TConfig: ...
 
 
-def load_config(
+def load_config[TConfig: BaseConfig](
     task_config_path: str | Path | None = None,
     base_config_path: str | Path = "configs/base.yaml",
     overrides: Sequence[str] | None = None,

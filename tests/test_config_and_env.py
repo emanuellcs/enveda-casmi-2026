@@ -9,9 +9,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from conftest import CONFIGS_DIR
 from pydantic import ValidationError
 
-from conftest import CONFIGS_DIR
 from specworld.config import assert_rdkit_version, load_config, seed_everything
 from specworld.pipelines import cli
 
