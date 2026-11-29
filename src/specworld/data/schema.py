@@ -239,7 +239,9 @@ def normalize_polarity(raw_mode: str | int | None, adduct: str | None = None) ->
             return 0
         if stripped.endswith("-"):
             return 1
-    raise ValueError(f"Cannot resolve ionization polarity from mode={raw_mode!r}, adduct={adduct!r}")
+    raise ValueError(
+        f"Cannot resolve ionization polarity from mode={raw_mode!r}, adduct={adduct!r}"
+    )
 
 
 def _extract_numeric_list(val: Any) -> list[float]:

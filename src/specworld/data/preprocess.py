@@ -214,15 +214,18 @@ def preprocess_spectrum(
     frag_ints = ints_merged[~prec_mask]
 
     # Step 3: Fragment-relative noise floor filtering with adaptive relaxation if < 6 survive.
+    # Anchor frag_max to sub-precursor fragments so co-isolated M+1 isotopes do not skew I_0.
     if frag_mzs.size > 0:
-        frag_max = float(np.max(frag_ints))
+        sub_prec = frag_mzs < prec_mz
+        ref_ints = frag_ints[sub_prec] if np.any(sub_prec) else frag_ints
+        frag_max = float(np.max(ref_ints))
         frag_rel = frag_ints / frag_max
         keep_mask = frag_rel >= conf.noise_floor_primary
         if int(np.sum(keep_mask)) < conf.min_fragments_before_relax:
             keep_mask = frag_rel >= conf.noise_floor_relaxed
         surv_mzs = frag_mzs[keep_mask]
         surv_raw_ints = frag_ints[keep_mask]
-        surv_frag_norm = surv_raw_ints / frag_max
+        surv_frag_norm = np.minimum(surv_raw_ints / frag_max, 1.0)
     else:
         frag_max = 0.0
         surv_mzs = np.zeros((0,), dtype=np.float64)
@@ -230,10 +233,7 @@ def preprocess_spectrum(
         surv_frag_norm = np.zeros((0,), dtype=np.float64)
 
     # Token 0 intensity encodes precursor share relative to intact + base fragment.
-    if has_prec_peak:
-        i_prec_tok = raw_prec_int / (raw_prec_int + frag_max + 1.0e-8)
-    else:
-        i_prec_tok = 0.0
+    i_prec_tok = raw_prec_int / (raw_prec_int + frag_max + 1.0e-8) if has_prec_peak else 0.0
 
     # Step 4: Non-destructive +1 and +2 isotope flagging (including precursor isotopes).
     iso_p1, iso_p2 = flag_isotopes(

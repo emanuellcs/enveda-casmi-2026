@@ -343,7 +343,10 @@ def build_three_tier_splits(
         ],
         dtype=np.int64,
     )
-    train_idx = np.array([i for i, sp in enumerate(mol_splits) if sp == TRAIN_SPLIT], dtype=np.int64)
+    train_idx = np.array(
+        [i for i, sp in enumerate(mol_splits) if sp == TRAIN_SPLIT],
+        dtype=np.int64,
+    )
     if val_lb_idx.size > 0 and train_idx.size > 0:
         _, per_train_max = _max_pairwise_tanimoto(morgan_2048[val_lb_idx], morgan_2048[train_idx])
         leak_hits = np.flatnonzero(per_train_max >= conf.tanimoto_threshold - 1.0e-9)
@@ -393,7 +396,9 @@ def build_three_tier_splits(
     row_ref_flags: list[bool] = []
     row_roles: list[str] = []
 
-    for ik, lib in zip(work_df["metric_ik14"].tolist(), work_df["ingest_lib"].tolist(), strict=True):
+    for ik, lib in zip(
+        work_df["metric_ik14"].tolist(), work_df["ingest_lib"].tolist(), strict=True
+    ):
         m_idx = ik_to_idx[str(ik)]
         sp = mol_splits[m_idx]
         cid = int(cluster_ids[m_idx])
@@ -485,7 +490,9 @@ def verify_split_isolation(
     )
     ref_spec_iks = set(spectra_df.loc[spectra_df["in_engine_a_ref"], "metric_ik14"])
     if (ref_spec_iks & forbidden_ref_iks) or (train_spec_iks & forbidden_ref_iks):
-        raise SplitLeakageError("Val-Class 2/3 or Lockbox-NP molecule leaked into Train or Engine A")
+        raise SplitLeakageError(
+            "Val-Class 2/3 or Lockbox-NP molecule leaked into Train or Engine A"
+        )
 
     # Verify Stage 3 fold cluster isolation and zero Lockbox inclusion in Stage 3 folds.
     bad_lockbox_folds = molecules_df[
