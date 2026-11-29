@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -27,13 +29,23 @@ from specworld.data.datasets import (
 from specworld.data.hard_negatives import BioCoreIsomerQueue
 from specworld.data.schema import CurationConfig, Splits3TierConfig
 from specworld.models import (
+    FORMULA_CAND_FEAT_DIM,
     BatchedIonGrid,
+    FormulaCrossAttentionHead,
+    FormulaHeadConfig,
+    FormulaHeadTaskConfig,
+    Stage1SpectrumInput,
     UnifiedWorldModel,
     WorldModelConfig,
     WorldModelTaskConfig,
+    build_stage1_formula_candidates,
     compute_batched_ion_grid,
+    compute_formula_listwise_loss,
     compute_forward_loss,
+    detect_diagnostic_halogen_signals,
+    fit_temperature,
     renormalize_physical_probs,
+    select_top_k_formulas,
 )
 from specworld.pipelines import cli
 from specworld.pipelines.prepare_data import run_prepare_data
@@ -661,3 +673,365 @@ def test_world_model_trainer_and_atomic_checkpoint_resume(tmp_path: Path) -> Non
     )
     assert rc == 0
     assert (stage_b_dir / "world_model_best.safetensors").is_file()
+
+
+def test_formula_head_param_count_and_config() -> None:
+    """Verify configs/models/formula_head.yaml loads and default head has ~2.5M parameters."""
+    cfg = load_config(
+        task_config_path=CONFIGS_DIR / "models" / "formula_head.yaml",
+        base_config_path=CONFIGS_DIR / "base.yaml",
+        config_cls=FormulaHeadTaskConfig,
+    )
+    assert cfg.model.c_max == 256
+    assert cfg.train.val_recall5_gate == pytest.approx(0.93)
+    assert cfg.train.val_fluorinated_recall5_gate == pytest.approx(0.88)
+
+    with torch.device("meta"):
+        head = FormulaCrossAttentionHead(cfg.model)
+
+    n_params = head.parameter_count()
+    assert 2_200_000 <= n_params <= 2_800_000, f"Unexpected formula head params: {n_params}"
+
+
+def test_formula_head_pad_poisoning_mask_invariance_and_grads() -> None:
+    """Poisoning padded candidate slots leaves logits/probs exact and all grads non-zero."""
+    cfg = FormulaHeadConfig(
+        d_mol=32,
+        d_aux=8,
+        cand_feat_dim=FORMULA_CAND_FEAT_DIM,
+        d_head=64,
+        n_heads=4,
+        n_layers=2,
+        d_ff=128,
+        num_ctx_tokens=4,
+        dropout=0.0,
+    )
+    head = FormulaCrossAttentionHead(cfg)
+    head.train()
+
+    torch.manual_seed(7)
+    z_mol = torch.nn.functional.normalize(torch.randn(3, 32), dim=-1)
+    aux = torch.randn(3, 8)
+    cand_feats = torch.randn(3, 6, FORMULA_CAND_FEAT_DIM)
+    cand_mask = torch.tensor(
+        [
+            [True, True, True, False, False, False],
+            [True, True, True, True, True, False],
+            [True, True, False, False, False, False],
+        ],
+        dtype=torch.bool,
+    )
+    target_idx = torch.tensor([1, 3, -1], dtype=torch.int64)
+
+    poison_feats = cand_feats.clone()
+    poison_feats[~cand_mask] = float("nan")
+    poison_feats[0, 4, 0] = 1.0e9
+
+    out_clean = head(z_mol, aux, cand_feats, cand_mask)
+    out_poison = head(z_mol, aux, poison_feats, cand_mask)
+
+    assert torch.allclose(out_clean.raw_scores, out_poison.raw_scores, atol=1.0e-5)
+    assert torch.allclose(out_clean.probs, out_poison.probs, atol=1.0e-5)
+    assert torch.all(out_poison.probs[~cand_mask] == 0.0)
+    assert torch.allclose(out_poison.probs.sum(dim=-1), torch.ones(3), atol=1.0e-5)
+
+    loss = compute_formula_listwise_loss(out_poison.calibrated_logits, cand_mask, target_idx)
+    assert torch.isfinite(loss)
+    loss.backward()
+
+    for name, param in head.named_parameters():
+        if not param.requires_grad:
+            continue
+        assert param.grad is not None, f"Missing gradient on {name}"
+        assert torch.all(torch.isfinite(param.grad)), f"Non-finite gradient in {name}"
+        assert float(param.grad.abs().max().item()) > 0.0, f"Dead parameter {name}"
+
+
+def test_formula_head_halogen_gating_fluorinated_and_adaptive_topk() -> None:
+    """Verify diagnostic/prob halogen gating recovers C7H5FO2 and Top-K_f rules hold."""
+    fluor_smi = "O=C(O)c1ccc(F)cc1"
+    canon = canonicalize_mol_2d(fluor_smi)
+    assert canon is not None
+    assert canon.molecular_formula == "C7H5FO2"
+
+    prec_neg = float(canon.exact_neutral_mass - 1.00727645)
+    frag_hf_loss = prec_neg - 20.006228
+    sp_hf = Stage1SpectrumInput(
+        precursor_mz=prec_neg,
+        adduct="[M-H]-",
+        peak_mzs=np.array([95.0302, frag_hf_loss, prec_neg], dtype=np.float64),
+        peak_ints=np.array([0.30, 0.70, 1.0], dtype=np.float64),
+        iso_flags=np.array([False, False, False], dtype=bool),
+        iso_p2_flags=np.array([False, False, False], dtype=bool),
+        base_peak_intensity=15000.0,
+        quality_weight=1.0,
+    )
+    diag = detect_diagnostic_halogen_signals([sp_hf])
+    assert diag["F"] is True
+
+    # Even with very low z_mol F probability, diagnostic HF neutral loss unlocks fluorine.
+    low_aux = np.full((32,), -10.0, dtype=np.float32)
+    item_diag = build_stage1_formula_candidates(
+        molecule_id="m_fl_diag",
+        metric_ik14=canon.ik14,
+        bag_spectra=[sp_hf],
+        aux_preds_32=low_aux,
+        c_max=256,
+        true_formula=canon.molecular_formula,
+        inject_true_if_missing=False,
+    )
+    assert "F" in item_diag.gated_elements
+    assert item_diag.has_fluorine
+    assert item_diag.target_idx >= 0
+    assert "C7H5FO2" in item_diag.formulas
+
+    # Without HF loss, aux p(F) >= 0.05 (index 4 in AUX_ELEMENTS) also unlocks fluorine.
+    sp_no_hf = Stage1SpectrumInput(
+        precursor_mz=prec_neg,
+        adduct="[M-H]-",
+        peak_mzs=np.array([95.0302, prec_neg], dtype=np.float64),
+        peak_ints=np.array([0.40, 1.0], dtype=np.float64),
+        iso_flags=np.array([False, False], dtype=bool),
+        iso_p2_flags=np.array([False, False], dtype=bool),
+        base_peak_intensity=15000.0,
+        quality_weight=1.0,
+    )
+    fl_aux = np.full((32,), -10.0, dtype=np.float32)
+    fl_aux[4] = 0.0  # sigmoid(0.0) = 0.50 >= 0.05 for F
+    item_prob = build_stage1_formula_candidates(
+        molecule_id="m_fl_prob",
+        metric_ik14=canon.ik14,
+        bag_spectra=[sp_no_hf],
+        aux_preds_32=fl_aux,
+        c_max=256,
+        true_formula=canon.molecular_formula,
+        inject_true_if_missing=False,
+    )
+    assert "F" in item_prob.gated_elements
+    assert item_prob.target_idx >= 0
+
+    # Adaptive Top-K_f rules: >0.98 stops at 1; <=500 capped at 5; >500 capped at 8.
+    formulas_10 = [f"F{i}" for i in range(10)]
+    sel_confident = select_top_k_formulas(
+        formulas_10,
+        [0.985] + [0.015 / 9.0] * 9,
+        consensus_mass=320.0,
+    )
+    assert sel_confident.k_selected == 1
+    assert sel_confident.formulas == ["F0"]
+
+    sel_mid = select_top_k_formulas(
+        formulas_10,
+        [0.50, 0.30, 0.196, 0.002, 0.001] + [0.0002] * 5,
+        consensus_mass=350.0,
+    )
+    assert sel_mid.k_selected == 3
+
+    sel_heavy = select_top_k_formulas(
+        formulas_10,
+        [0.12] * 8 + [0.02, 0.02],
+        consensus_mass=650.0,
+    )
+    assert sel_heavy.k_selected == 8
+
+
+def test_formula_head_temperature_calibration_improves_nll() -> None:
+    """Verify fit_temperature softens overconfident logits and reduces validation NLL."""
+    cfg = FormulaHeadConfig(
+        d_mol=16, d_aux=8, cand_feat_dim=FORMULA_CAND_FEAT_DIM, d_head=32, n_heads=2, d_ff=64
+    )
+    head = FormulaCrossAttentionHead(cfg)
+
+    rng = np.random.default_rng(19)
+    n_rows = 40
+    n_cands = 8
+    raw = torch.zeros((n_rows, n_cands), dtype=torch.float32)
+    tgt = torch.zeros((n_rows,), dtype=torch.int64)
+    mask = torch.ones((n_rows, n_cands), dtype=torch.bool)
+    for r in range(n_rows):
+        true_c = r % n_cands
+        scores = rng.normal(0.0, 0.5, size=(n_cands,))
+        if r % 4 == 0:
+            # Make some hard cases overconfident on a rival isomer so T > 1 lowers NLL.
+            scores[(true_c + 1) % n_cands] += 4.0
+        else:
+            scores[true_c] += 4.5
+        raw[r] = torch.from_numpy(scores.astype(np.float32))
+        tgt[r] = true_c
+
+    temp, nll_before, nll_after = fit_temperature(head, raw, mask, tgt, steps=200, lr=0.05)
+    assert nll_after < nll_before
+    assert temp > 1.3
+    assert head.temperature_value() == pytest.approx(temp, abs=1.0e-5)
+
+
+def test_formula_head_trainer_frozen_zmol_and_cli(tmp_path: Path) -> None:
+    """Verify train-formula-head trains over frozen WorldModel ckpt and reports F recall."""
+    fluor_smi = "O=C(O)c1ccc(F)cc1"
+    # Give testosterone highest richness (goes to Lockbox-NP) so fluorobenzoic enters Val-C2/3.
+    testosterone = "CC12CCC(=O)C=C1CCC3C2CCC4(C)C(O)CCC34"
+    mols_specs = [
+        (CHRYSIN_SMILES, "enveda-np-examples", 2, ["[M+H]+", "[M-H]-"]),
+        ("O=C(O)c1ccco1", "enveda-180", 2, ["[M+H]+"]),
+        ("O=C(O)c1cccs1", "enveda-180", 2, ["[M+H]+"]),
+        ("O=C(O)c1cccnc1", "enveda-180", 2, ["[M+H]+"]),
+        (testosterone, "riken", 4, ["[M+H]+", "[M+Na]+", "[M+NH4]+", "[M-H2O+H]+"]),
+        (fluor_smi, "riken", 3, ["[M-H]-", "[M+H]+", "[M+CH2O2-H]-"]),
+        ("Cn1c(=O)c2c(ncn2C)n(C)c1=O", "riken", 2, ["[M+H]+"]),
+        ("O=c1ccc2ccc(O)cc2o1", "riken", 1, ["[M+H]+"]),
+        ("Oc1ccc(C=Cc2cc(O)cc(O)c2)cc1", "riken", 1, ["[M+H]+"]),
+        ("O=C(O)Cc1c[nH]c2ccccc12", "riken", 1, ["[M+H]+"]),
+        ("O=C1c2ccccc2C(=O)c2c1ccc(O)c2O", "riken", 1, ["[M+H]+"]),
+        ("CC(C)=CCCC(C)=CCO", "riken", 1, ["[M+H]+"]),
+    ]
+
+    add_deltas = {
+        "[M+H]+": (1.00727645, "positive"),
+        "[M+Na]+": (22.98922070, "positive"),
+        "[M+NH4]+": (18.03382555, "positive"),
+        "[M-H2O+H]+": (-17.00328823, "positive"),
+        "[M-H]-": (-1.00727645, "negative"),
+        "[M+CH2O2-H]-": (44.99820285, "negative"),
+    }
+    rows: list[dict[str, Any]] = []
+    for m_i, (smi, lib, n_spec, adducts) in enumerate(mols_specs):
+        canon = canonicalize_mol_2d(smi)
+        assert canon is not None
+        for r_i in range(n_spec):
+            add = adducts[r_i % len(adducts)]
+            delta_m, mode = add_deltas[add]
+            prec = float(canon.exact_neutral_mass + delta_m)
+            if smi == fluor_smi and add == "[M-H]-":
+                mzs = [95.0302, prec - 20.006228, prec]
+                ints = [0.35, 0.70, 1.0]
+            else:
+                mzs = [max(40.0, prec * 0.4), max(60.0, prec * 0.75), prec]
+                ints = [0.35, 0.70, 1.0]
+            rows.append(
+                {
+                    "molecule_id": f"m_{m_i}",
+                    "spectrum_id": f"sp_{m_i}_{r_i}",
+                    "ms2_mzs": mzs,
+                    "ms2_normalized_intensities": ints,
+                    "base_peak_intensity": 12000.0,
+                    "adduct": add,
+                    "ionization_mode": mode,
+                    "instrument_type": "timsTOF",
+                    "precursor_mz": prec,
+                    "collision_energy_ev": [20.0],
+                    "collision_energy_orig": "20",
+                    "collision_energy_orig_units": "eV",
+                    "normalized_smiles": smi,
+                    "ingest_lib": lib,
+                    "precursor_error_ppm": 2.0,
+                }
+            )
+    raw_parquet = tmp_path / "train.parquet"
+    pd.DataFrame(rows).to_parquet(raw_parquet, index=False)
+
+    prep_dir = tmp_path / "prepared"
+    run_prepare_data(
+        input_parquet=raw_parquet,
+        out_dir=prep_dir,
+        curation_cfg=CurationConfig(),
+        splits_cfg=Splits3TierConfig(val_class2_target=2, lockbox_np_target=1),
+        seed=42,
+        build_lmdb=True,
+        k_max=128,
+    )
+
+    wm_dir = tmp_path / "wm_stage_a"
+    wm_cfg = load_config(
+        task_config_path=CONFIGS_DIR / "models" / "world_model_stage_a.yaml",
+        base_config_path=CONFIGS_DIR / "base.yaml",
+        overrides=[
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.d_pair=16",
+            "model.n_spec_layers=2",
+            "model.d_ff_spec=128",
+            "model.pair_update_layers=[0]",
+            "model.adaln_rank=16",
+            "model.num_slots_kq=2",
+            "model.d_ff_comp=128",
+            "model.n_set_layers=2",
+            "model.d_ff_set=128",
+            "model.n_graph_layers=2",
+            "model.d_ff_graph=128",
+            "model.d_edge_graph=16",
+            "model.n_fwd_layers=2",
+            "model.d_ff_fwd=128",
+            "model.adaln_rank_fwd=16",
+            "model.xspec_hidden=64",
+            "train.epochs=1",
+            "train.batch_size_mol=4",
+            "train.precision=fp32",
+            "train.compile_model=false",
+            "train.k_max=128",
+            "train.v_max=32",
+            "train.e_max=64",
+        ],
+        config_cls=WorldModelTaskConfig,
+    )
+    run_train_world_model(prep_dir, wm_dir, task_cfg=wm_cfg, resume="none", device_str="cpu")
+    wm_ckpt = wm_dir / "best.pt"
+    wm_sha_before = hashlib.sha256(wm_ckpt.read_bytes()).hexdigest()
+
+    fh_dir = tmp_path / "formula_head"
+    rc = cli.main(
+        [
+            "train-formula-head",
+            "--config",
+            str(CONFIGS_DIR / "models" / "formula_head.yaml"),
+            "--world-model-config",
+            str(CONFIGS_DIR / "models" / "world_model_stage_a.yaml"),
+            "--world-model-ckpt",
+            str(wm_ckpt),
+            "--world-model-override",
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.d_pair=16",
+            "model.n_spec_layers=2",
+            "model.d_ff_spec=128",
+            "model.pair_update_layers=[0]",
+            "model.adaln_rank=16",
+            "model.num_slots_kq=2",
+            "model.d_ff_comp=128",
+            "model.n_set_layers=2",
+            "model.d_ff_set=128",
+            "model.n_graph_layers=2",
+            "model.d_ff_graph=128",
+            "model.d_edge_graph=16",
+            "model.n_fwd_layers=2",
+            "model.d_ff_fwd=128",
+            "model.adaln_rank_fwd=16",
+            "model.xspec_hidden=64",
+            "--data-dir",
+            str(prep_dir),
+            "--out",
+            str(fh_dir),
+            "--resume",
+            "none",
+            "--device",
+            "cpu",
+            "--override",
+            "model.d_mol=64",
+            "model.d_head=32",
+            "model.n_heads=4",
+            "model.d_ff=64",
+            "model.c_max=64",
+            "train.epochs=2",
+            "train.batch_size=4",
+            "train.precision=fp32",
+        ]
+    )
+    assert rc == 0
+    assert hashlib.sha256(wm_ckpt.read_bytes()).hexdigest() == wm_sha_before
+    assert (fh_dir / "best.pt").is_file()
+    assert (fh_dir / "formula_head_best.safetensors").is_file()
+    summary = json.loads((fh_dir / "formula_head_summary.json").read_text(encoding="utf-8"))
+    assert summary["epochs_completed"] == 2
+    assert summary["val_fluorinated_count"] >= 1
+    assert summary["val_enum_recall"] > 0.0
+    assert 0.1 <= summary["temperature"] <= 10.0
+
