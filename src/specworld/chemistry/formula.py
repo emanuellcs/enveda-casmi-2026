@@ -176,9 +176,13 @@ def satisfies_golden_rules(counts: Mapping[str, int], relaxed_np: bool = True) -
     if rdbe < -1e-6 or abs(rdbe - round(rdbe)) > 1e-6:
         return False
 
+    n_cnt = counts.get("N", 0)
+    o_cnt = counts.get("O", 0)
+    p_cnt = counts.get("P", 0)
+    s_cnt = counts.get("S", 0)
     h_c = h_cnt / float(c_cnt)
-    n_c = counts.get("N", 0) / float(c_cnt)
-    o_c = counts.get("O", 0) / float(c_cnt)
+    n_c = n_cnt / float(c_cnt)
+    o_c = o_cnt / float(c_cnt)
     if relaxed_np:
         if h_c < 0.1 or h_c > 3.2 or n_c > 2.0 or o_c > 2.0:
             return False
@@ -186,10 +190,25 @@ def satisfies_golden_rules(counts: Mapping[str, int], relaxed_np: bool = True) -
         if h_c < 0.2 or h_c > 3.1 or n_c > 1.3 or o_c > 1.2:
             return False
 
-    for elem, cap in _DEFAULT_MAX_COUNTS.items():
-        if counts.get(elem, 0) > cap:
-            return False
-    return True
+    # Fiehn Seven Golden Rules #6 multi-heteroatom NOPS probability bounds.
+    if (
+        n_cnt > 1
+        and o_cnt > 1
+        and p_cnt > 1
+        and s_cnt > 1
+        and not (n_cnt < 10 and o_cnt < 20 and p_cnt < 4 and s_cnt < 3)
+    ):
+        return False
+    if n_cnt > 3 and o_cnt > 3 and p_cnt > 3 and not (n_cnt < 11 and o_cnt < 22 and p_cnt < 6):
+        return False
+    if o_cnt > 1 and p_cnt > 1 and s_cnt > 1 and not (o_cnt < 14 and p_cnt < 3 and s_cnt < 3):
+        return False
+    if p_cnt > 1 and s_cnt > 1 and n_cnt > 1 and not (p_cnt < 3 and s_cnt < 3 and n_cnt < 4):
+        return False
+    if n_cnt > 6 and o_cnt > 6 and s_cnt > 6 and not (n_cnt < 19 and o_cnt < 14 and s_cnt < 8):
+        return False
+
+    return all(counts.get(elem, 0) <= cap for elem, cap in _DEFAULT_MAX_COUNTS.items())
 
 
 def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
@@ -401,8 +420,44 @@ def _enumerate_single_mass(
                                     continue
                                 exact_m = heavy_m + h_cnt * m_h
                                 err_ppm = ppm_error(target_mass, exact_m)
-                                results.append((format_hill_formula(counts), counts, exact_m, err_ppm))
+                                results.append(
+                                    (format_hill_formula(counts), counts, exact_m, err_ppm)
+                                )
     return results
+
+
+def _formula_rank_cost(cand: FormulaCandidate, sigma_ppm: float) -> float:
+    """Compute Bayesian-style ranking cost combining mass error and NP element priors."""
+    counts = cand.counts
+    c_cnt = counts.get("C", 0)
+    h_cnt = counts.get("H", 0)
+    n_cnt = counts.get("N", 0)
+    o_cnt = counts.get("O", 0)
+    p_cnt = counts.get("P", 0)
+    s_cnt = counts.get("S", 0)
+    b_cnt = counts.get("B", 0)
+    si_cnt = counts.get("Si", 0)
+    halo_cnt = (
+        counts.get("F", 0)
+        + counts.get("Cl", 0)
+        + counts.get("Br", 0)
+        + counts.get("I", 0)
+    )
+
+    mass_term = 0.5 * (cand.ppm_error / sigma_ppm) ** 2
+    prior = 0.25 * n_cnt + 0.8 * (p_cnt + s_cnt + b_cnt + si_cnt) + 0.35 * halo_cnt
+    denom_c = float(max(c_cnt, 1))
+    h_c = h_cnt / denom_c
+    if h_c > 2.2:
+        prior += 2.0 * (h_c - 2.2)
+    elif h_c < 0.5:
+        prior += 2.0 * (0.5 - h_c)
+    hetero_ratio = (n_cnt + o_cnt + p_cnt + s_cnt) / denom_c
+    if hetero_ratio > 1.0:
+        prior += 3.0 * (hetero_ratio - 1.0)
+    if cand.from_db_union:
+        prior -= 0.5
+    return float(mass_term + prior)
 
 
 def enumerate_formulas(
@@ -482,7 +537,11 @@ def enumerate_formulas(
                 from_db_union=True,
             )
 
-    ranked = sorted(by_formula.values(), key=lambda cand: (abs(cand.ppm_error), cand.formula))
+    sigma_ppm = max(5.0, effective_ppm / 3.0)
+    ranked = sorted(
+        by_formula.values(),
+        key=lambda cand: (_formula_rank_cost(cand, sigma_ppm), abs(cand.ppm_error), cand.formula),
+    )
     return ranked[:max_candidates]
 
 

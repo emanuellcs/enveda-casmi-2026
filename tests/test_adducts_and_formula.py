@@ -179,3 +179,20 @@ def test_formula_db_union_and_chrysin_subformula_coverage() -> None:
     )
     assert cov.explained_peaks == 6
     assert cov.explained_intensity_fraction == pytest.approx(1.0)
+
+
+def test_formula_nops_filtering_and_prior_ranking() -> None:
+    """Verify Fiehn NOPS filtering and chemical-prior ranking at high mass (~1212 Da)."""
+    assert not satisfies_golden_rules(parse_formula("C27H85N30O18P2S2"))
+    assert satisfies_golden_rules(parse_formula("C10H16N5O13P3"))
+    assert satisfies_golden_rules(parse_formula("C56H92O28"))
+
+    target = exact_neutral_mass_from_formula(parse_formula("C56H92O28")) * (1.0 + 4.0e-6)
+    cands = enumerate_formulas(
+        target_mass=target,
+        ppm_tol=15.0,
+        allowed_elements=("C", "H", "N", "O", "P", "S"),
+        observed_adducts=("[M+Na]+",),
+    )
+    top_50 = [c.formula for c in cands[:50]]
+    assert "C56H92O28" in top_50
