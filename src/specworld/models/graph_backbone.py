@@ -201,7 +201,7 @@ class CleavageGraphBackbone(nn.Module):
         """Encode [G, V] molecular graphs strictly masking all padded atoms and bonds."""
         g_cnt, v_cnt, _ = node_feats.shape
         device = node_feats.device
-        target_dtype = self.node_embedder[0].weight.dtype
+        target_dtype = next(self.node_embedder.parameters()).dtype
 
         nf_safe = torch.where(
             node_mask.unsqueeze(-1),

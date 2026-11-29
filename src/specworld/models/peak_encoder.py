@@ -120,7 +120,7 @@ class PeakEmbedder(nn.Module):
             ],
             dim=-1,
         )
-        target_dtype = self.mlp[0].weight.dtype
+        target_dtype = next(self.mlp.parameters()).dtype
         out = self.mlp(feats_fp32.to(dtype=target_dtype))
         return torch.where(peak_valid_mask.unsqueeze(-1), out, 0.0)
 
@@ -198,7 +198,8 @@ class PairwiseFeatureBuilder(nn.Module):
                 dim=-1,
             )
 
-        out = self.out_norm(self.proj(feats.to(dtype=self.proj[0].weight.dtype)))
+        proj_dtype = next(self.proj.parameters()).dtype
+        out = self.out_norm(self.proj(feats.to(dtype=proj_dtype)))
         out = torch.where(pair_mask.unsqueeze(-1), out, 0.0)
         return out, pair_mask
 

@@ -111,11 +111,11 @@ class InterSpectrumSetFusion(nn.Module):
             ]
         )
         self.out_norm = FP32LayerNorm(cfg.d_model)
-        self.pool_q = nn.Linear(cfg.d_model, 1)
+        self.pool_q = nn.Linear(cfg.d_model, 1, bias=False)
         self.qual_mlp = nn.Sequential(
             nn.Linear(3, 32),
             nn.GELU(),
-            nn.Linear(32, 1),
+            nn.Linear(32, 1, bias=False),
         )
 
         self.head_norm = FP32LayerNorm(cfg.d_model)
@@ -195,7 +195,8 @@ class InterSpectrumSetFusion(nn.Module):
                 dim=-1,
             )
 
-        rel_h = self.rel_mlp(rel_feats.to(dtype=self.rel_mlp[0].weight.dtype))
+        rel_dtype = next(self.rel_mlp.parameters()).dtype
+        rel_h = self.rel_mlp(rel_feats.to(dtype=rel_dtype))
         rel_h = torch.where(pair_s_mask.unsqueeze(-1), rel_h, 0.0)
         rel_h = (
             rel_h.permute(0, 3, 1, 2)
@@ -217,10 +218,11 @@ class InterSpectrumSetFusion(nn.Module):
             peak_valid_mask[safe_idx].sum(dim=-1).float(),
             0.0,
         )
+        qual_dtype = next(self.qual_mlp.parameters()).dtype
         qual_feats = torch.cat(
             [bp_s, (torch.log1p(n_peaks_s) / 5.0).unsqueeze(-1)],
             dim=-1,
-        ).to(dtype=self.qual_mlp[0].weight.dtype)
+        ).to(dtype=qual_dtype)
         qual_score = torch.where(bag_mask.unsqueeze(-1), self.qual_mlp(qual_feats), 0.0)
         qual_slot = qual_score.unsqueeze(2).expand(b_mol, s_max, self.num_slots_kq, 1).reshape(
             b_mol, s_max * self.num_slots_kq, 1

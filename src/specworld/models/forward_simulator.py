@@ -393,12 +393,11 @@ class SubformulaForwardSimulator(nn.Module):
         self.merged_ce_weight_mlp = nn.Sequential(
             nn.Linear(2 * cfg.d_model, 128),
             nn.GELU(),
-            nn.Linear(128, 1),
+            nn.Linear(128, 1, bias=False),
         )
         last_ce = self.merged_ce_weight_mlp[-1]
         assert isinstance(last_ce, nn.Linear)
         nn.init.zeros_(last_ce.weight)
-        nn.init.zeros_(last_ce.bias)
 
     def encode_molecule_slots(
         self,
