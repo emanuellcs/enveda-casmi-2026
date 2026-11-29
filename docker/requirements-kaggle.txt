@@ -1,0 +1,15 @@
+rdkit==2026.3.3
+numpy>=2.0,<3.0
+scipy>=1.14,<2.0
+pandas>=2.2,<3.0
+pyarrow>=18.0,<22.0
+pydantic>=2.9,<3.0
+pyyaml>=6.0.2,<7.0
+numba>=0.60,<1.0
+lmdb>=1.5,<2.0
+faiss-cpu>=1.9,<2.0
+scikit-learn>=1.5,<2.0
+lightgbm>=4.5,<5.0
+catboost>=1.2.7,<2.0
+safetensors>=0.4.5,<1.0
+tqdm>=4.66,<5.0

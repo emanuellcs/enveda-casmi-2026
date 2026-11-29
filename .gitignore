@@ -221,3 +221,23 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project data, checkpoints, offline wheelhouse, and planning artifacts
+data/
+checkpoints/
+wheelhouse/
+artifacts/
+scratch/
+*.parquet
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.lmdb
+*.lmdb-lock
+*.faiss
+*.sqlite
+*.db
+*.whl
+implementation_plan.md
+
