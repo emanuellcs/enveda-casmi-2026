@@ -158,8 +158,8 @@ def test_graph_features_shapes_symmetry_and_permutation_invariance() -> None:
     for b_idx in range(gf.num_bonds):
         u, v = int(gf.bond_index[b_idx, 0]), int(gf.bond_index[b_idx, 1])
         assert np.array_equal(gf.edge_feats[u, v], gf.bond_feats[b_idx])
-    # Single phenyl-to-chromone inter-ring bond must be marked as a bridge (idx 7).
-    assert int(np.sum(gf.bond_feats[:, 7] > 0.5)) == 1
+    # Four non-ring bonds: 1 inter-ring phenyl-chromone + 1 carbonyl C=O + 2 phenolic C-OH.
+    assert int(np.sum(gf.bond_feats[:, 7] > 0.5)) == 4
     assert int(np.sum(gf.bond_feats[:, 13] > 0.5)) == 0
 
     # 5 random non-canonical SMILES permutations on Rutin must give identical arrays.
