@@ -24,6 +24,13 @@ from specworld.chemistry.fingerprints import (
     tanimoto_similarity_bits,
     unpack_fingerprint,
 )
+from specworld.chemistry.graph_features import (
+    EDGE_FEAT_DIM,
+    NODE_FEAT_DIM,
+    SPD_MAX,
+    canonicalize_mol_ordered,
+    featurize_molecular_graph,
+)
 
 CHRYSIN_SMILES = "O=c1cc(-c2ccccc2)oc2cc(O)cc(O)c12"
 RUTIN_SMILES = (
@@ -124,3 +131,58 @@ def test_llr_calibration_mi_selection_and_tanimoto() -> None:
     assert 0.0 < sim_cr < 1.0
     zeros = np.zeros((2048,), dtype=np.uint8)
     assert float(tanimoto_similarity_bits(zeros, zeros)) == 0.0
+
+
+def test_graph_features_shapes_symmetry_and_permutation_invariance() -> None:
+    """Verify [V,64] / [V,V,16] / [V,V] shapes, cleavage flags, and SMILES order invariance."""
+    canon, ordered = canonicalize_mol_ordered(CHRYSIN_SMILES)
+    gf = featurize_molecular_graph(CHRYSIN_SMILES)
+    assert gf.num_atoms == ordered.GetNumAtoms() == 19
+    assert gf.num_bonds == ordered.GetNumBonds() == 21
+    assert gf.canonical_smiles == canon.canonical_smiles
+    assert gf.ik14 == canon.ik14
+    assert gf.node_feats.shape == (19, NODE_FEAT_DIM)
+    assert gf.node_feats.dtype == np.float32
+    assert np.all(np.isfinite(gf.node_feats))
+    assert gf.edge_feats.shape == (19, 19, EDGE_FEAT_DIM)
+    assert gf.edge_feats.dtype == np.float32
+    assert np.array_equal(gf.edge_feats, np.transpose(gf.edge_feats, (1, 0, 2)))
+    assert np.all(np.diagonal(gf.edge_feats, axis1=0, axis2=1) == 0.0)
+    assert gf.spd_mat.shape == (19, 19)
+    assert gf.spd_mat.dtype == np.int64
+    assert np.all(np.diag(gf.spd_mat) == 0)
+    assert int(gf.spd_mat.min()) >= 0
+    assert int(gf.spd_mat.max()) <= SPD_MAX
+    assert gf.bond_index.shape == (21, 2)
+    assert gf.bond_feats.shape == (21, EDGE_FEAT_DIM)
+    for b_idx in range(gf.num_bonds):
+        u, v = int(gf.bond_index[b_idx, 0]), int(gf.bond_index[b_idx, 1])
+        assert np.array_equal(gf.edge_feats[u, v], gf.bond_feats[b_idx])
+    # Single phenyl-to-chromone inter-ring bond must be marked as a bridge (idx 7).
+    assert int(np.sum(gf.bond_feats[:, 7] > 0.5)) == 1
+    assert int(np.sum(gf.bond_feats[:, 13] > 0.5)) == 0
+
+    # 5 random non-canonical SMILES permutations on Rutin must give identical arrays.
+    rutin_ref = featurize_molecular_graph(RUTIN_SMILES)
+    rutin_mol = Chem.MolFromSmiles(RUTIN_SMILES)
+    assert rutin_mol is not None
+    for _ in range(5):
+        rand_smi = Chem.MolToSmiles(rutin_mol, doRandom=True, canonical=False)
+        rutin_alt = featurize_molecular_graph(rand_smi)
+        assert np.array_equal(rutin_ref.node_feats, rutin_alt.node_feats)
+        assert np.array_equal(rutin_ref.edge_feats, rutin_alt.edge_feats)
+        assert np.array_equal(rutin_ref.spd_mat, rutin_alt.spd_mat)
+        assert np.array_equal(rutin_ref.bond_index, rutin_alt.bond_index)
+
+    # Rutin must flag glycosidic cleavage bonds (idx 13), and Aspirin must flag ester (idx 14).
+    assert int(np.sum(rutin_ref.bond_feats[:, 13] > 0.5)) >= 2
+    aspirin_gf = featurize_molecular_graph("CC(=O)Oc1ccccc1C(=O)O")
+    assert int(np.sum(aspirin_gf.bond_feats[:, 14] > 0.5)) >= 1
+
+    # Single-atom edge case must succeed with zero bonds and all-finite tensors.
+    methane_gf = featurize_molecular_graph("C")
+    assert methane_gf.num_atoms == 1
+    assert methane_gf.num_bonds == 0
+    assert methane_gf.bond_index.shape == (0, 2)
+    assert methane_gf.bond_feats.shape == (0, EDGE_FEAT_DIM)
+    assert np.all(np.isfinite(methane_gf.node_feats))
