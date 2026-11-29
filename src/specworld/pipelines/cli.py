@@ -22,8 +22,10 @@ from specworld.config import (
     seed_everything,
 )
 from specworld.data.schema import PrepareDataTaskConfig
+from specworld.models.formula_head import FormulaHeadTaskConfig
 from specworld.models.layers import WorldModelTaskConfig
 from specworld.pipelines.prepare_data import run_prepare_data
+from specworld.pipelines.train_formula_head import run_train_formula_head
 from specworld.pipelines.train_world_model import run_train_world_model
 
 
@@ -132,6 +134,63 @@ def build_parser() -> argparse.ArgumentParser:
         default=(),
         help="Optional dotted key=value configuration overrides.",
     )
+
+    train_fh_parser = subparsers.add_parser(
+        "train-formula-head",
+        help="Train and calibrate Stage 1 FormulaCrossAttentionHead over frozen WorldModel.",
+    )
+    train_fh_parser.add_argument(
+        "--base-config",
+        default="configs/base.yaml",
+        help="Path to base YAML configuration.",
+    )
+    train_fh_parser.add_argument(
+        "--config",
+        default="configs/models/formula_head.yaml",
+        help="Path to FormulaHead YAML configuration.",
+    )
+    train_fh_parser.add_argument(
+        "--world-model-config",
+        default="configs/models/world_model_stage_a.yaml",
+        help="Path to frozen WorldModel YAML configuration.",
+    )
+    train_fh_parser.add_argument(
+        "--world-model-ckpt",
+        default=None,
+        help="Optional checkpoint (.pt or .safetensors) for the frozen WorldModel.",
+    )
+    train_fh_parser.add_argument(
+        "--world-model-override",
+        nargs="*",
+        default=(),
+        help="Optional dotted key=value overrides for frozen WorldModel config.",
+    )
+    train_fh_parser.add_argument(
+        "--data-dir",
+        required=True,
+        help="Directory containing curated_spectra.parquet and molecules.parquet.",
+    )
+    train_fh_parser.add_argument(
+        "--out",
+        required=True,
+        help="Output checkpoint and summary directory.",
+    )
+    train_fh_parser.add_argument(
+        "--resume",
+        default="auto",
+        help="Resume policy ('auto', 'none', or explicit checkpoint path).",
+    )
+    train_fh_parser.add_argument(
+        "--device",
+        default=None,
+        help="Optional torch device override (e.g. 'cpu' or 'cuda:0').",
+    )
+    train_fh_parser.add_argument(
+        "--override",
+        nargs="*",
+        default=(),
+        help="Optional dotted key=value overrides for FormulaHead config.",
+    )
     return parser
 
 
@@ -221,6 +280,35 @@ def _run_train_world_model_cli(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _run_train_formula_head_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _read_yaml_mapping(args.base_config)
+    if args.config:
+        merged = deep_merge_dicts(merged, _read_yaml_mapping(args.config))
+    if args.override:
+        merged = deep_merge_dicts(merged, parse_cli_overrides(args.override))
+    cfg = FormulaHeadTaskConfig.model_validate(interpolate_env_vars(merged))
+
+    wm_merged = _read_yaml_mapping(args.base_config)
+    if args.world_model_config:
+        wm_merged = deep_merge_dicts(wm_merged, _read_yaml_mapping(args.world_model_config))
+    if args.world_model_override:
+        wm_merged = deep_merge_dicts(wm_merged, parse_cli_overrides(args.world_model_override))
+    wm_cfg = WorldModelTaskConfig.model_validate(interpolate_env_vars(wm_merged))
+
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+
+    return run_train_formula_head(
+        data_dir=Path(args.data_dir),
+        out_dir=Path(args.out),
+        task_cfg=cfg,
+        world_model_cfg=wm_cfg.model,
+        world_model_ckpt=args.world_model_ckpt,
+        resume=str(args.resume),
+        device_str=args.device,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI entrypoint and return POSIX exit status."""
     parser = build_parser()
@@ -235,6 +323,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "train-world-model":
         report = _run_train_world_model_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "train-formula-head":
+        report = _run_train_formula_head_cli(args)
         print(json.dumps(report, indent=2))
         return 0
     parser.error(f"Unknown command: {args.command}")
