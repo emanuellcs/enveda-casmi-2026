@@ -1,0 +1,34 @@
+model:
+  d_mol: 512
+  d_aux: 32
+  cand_feat_dim: 32
+  d_head: 256
+  n_heads: 8
+  n_layers: 2
+  d_ff: 640
+  num_ctx_tokens: 4
+  dropout: 0.1
+  temp_min: 0.1
+  temp_max: 10.0
+  c_max: 256
+  halogen_prob_threshold: 0.05
+
+train:
+  world_model_checkpoint: null
+  db_formula_parquet: null
+  epochs: 15
+  batch_size: 64
+  lr: 5.0e-4
+  min_lr: 1.0e-5
+  weight_decay: 0.02
+  warmup_ratio: 0.05
+  grad_clip_norm: 1.0
+  precision: bf16
+  early_stop_patience: 3
+  calibrate_temperature: true
+  s_max: 16
+  max_spectra_per_bag_subformula: 4
+  val_recall5_gate: 0.93
+  val_fluorinated_recall5_gate: 0.88
+  max_train_bags: null
+  max_val_bags: null
