@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+title: "specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS"
+message: "If you use specworld in your academic research or competitive benchmarks, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: "Emanuel Lázaro Custódio"
+    family-names: "Silva"
+version: "0.1.0"
+date-released: "2026-11-30"
+license: "Apache-2.0"
+repository-code: "https://github.com/emanuellcs/specworld"
+url: "https://github.com/emanuellcs/specworld"
+keywords:
+  - "tandem mass spectrometry"
+  - "metabolomics"
+  - "molecular structure elucidation"
+  - "geometric deep learning"
+  - "graph transformers"
+  - "discrete diffusion"
+  - "spectral entropy"
+  - "cheminformatics"
+  - "CASMI"
+abstract: >-
+  specworld is a modular Python 3.12 scientific machine learning framework designed for automated
+  2D small-molecule structure elucidation from high-resolution LC-MS/MS spectra. The architecture
+  integrates a 68.82M-parameter unified bidirectional world model (pairwise delta-m/z peak
+  transformer, multi-spectrum set fusion transformer, cleavage-aware 2D molecular graph backbone,
+  and hierarchical Numba-accelerated subformula-basis forward fragmentation simulator) with three
+  complementary retrieval and generative synthesis routes (cross-adduct spectral library search,
+  open-licensed Bio-Core+ database retrieval with pluggable blake2b-partitioned PubChem shards,
+  and formula-delta-directed enzymatic/MMP analog editing coupled with formula-constrained SAFE
+  masked discrete diffusion), unified under physical forward verification, cluster-disjoint
+  meta-reranking with an explicit absence logit, and minimax-hedged Top-25 slot allocation.
