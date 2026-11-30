@@ -36,8 +36,8 @@ flowchart TD
     ENC --> EA
     ENC --> EB
     ENC --> EC
-    EA -. "Mass-Unconstrained Analogs" .-> EC
-    EB -. "Bio-Core+ Analog Seeds" .-> EC
+    EA -.->|Mass-Unconstrained Analogs| EC
+    EB -.->|Bio-Core+ Analog Seeds| EC
 
     EA --> POOL["Unified Candidate Pool Deduplicated on RDKit 2026.03.3 metric_ik14"]
     EB --> POOL
@@ -153,12 +153,24 @@ Implemented in [formula.py](../src/specworld/chemistry/formula.py) and [formula_
 
 Secondary mass clusters disagreeing by $`> 25\text{ ppm}`$ are retained as fallback enumeration targets.
 
-2. **Halogen-Gated Closed-Shell Enumeration and Database Union**: Formula enumeration starts over core alphabet `CORE_ELEMENTS = {C, H, N, O, P, S}` and activates halogens `{F, Cl, Br, I}` strictly when either the World Model auxiliary element head predicts $`p(e \mid \mathcal{B}_u) \ge 0.05`$ or `detect_diagnostic_halogen_signals` observes `+2` isotope flags, characteristic neutral losses (`HF`, `HCl`, `HBr`, `HI`), or halide fragment ions ($`m/z\ 34.9694, 78.9189, 126.9050`$). Candidates enforce `required_neutral_min_atoms`, integer Kind & Fiehn (2007) RDBE $`\ge 0`$, natural-product element ratios, tolerance $`\pm \max(15\text{ ppm}, 1.5\sigma_{\text{ppm}, u})`$ (auto-widening to $`\pm 25\text{ ppm}`$ if empty), and union with a standalone database formula table (`C_max = 256` pre-pruning).
+2. **Halogen-Gated Closed-Shell Enumeration and Database Union**: Formula enumeration starts over core alphabet `CORE_ELEMENTS = {C, H, N, O, P, S}` and expands over `_GATED_EXTRAS = {F, Cl, Br, I, B, Si}` (`select_gated_elements`) strictly when either the World Model auxiliary element head predicts $`p(e \mid \mathcal{B}_u) \ge 0.05`$ or `detect_diagnostic_halogen_signals` observes `+2` isotope flags or diagnostic MS2 cues:
 
-3. **Formula Cross-Attention Head (`2,518,784` Params) and `Bio-Core+` Bypass**: Conditioning on frozen `z_mol` (`512`-dim) and `aux_preds` (`32`-dim), `FormulaCrossAttentionHead` projects `4` learned context tokens alongside `32`-dim per-candidate formula vectors (log counts, presence indicators, scaled `ppm` error, MS2 subformula coverage, MS2 subformula `ppm`, RDBE, biological prior, DB-union flag, and element log-likelihood), yielding temperature-calibrated posteriors:
+   | Halogen | Diagnostic Neutral Losses (`_HALOGEN_NEUTRAL_LOSSES`, Da) | Diagnostic Fragment Ions (`_HALOGEN_FRAGMENT_IONS`, Da / Mode) |
+   | :---: | :--- | :--- |
+   | `F` | `HF` (`20.006228`), `CF2` (`49.996806`), `CF3` (`68.995209`), `CHF3` (`70.003034`) | `CF3+` (`68.995209`, `positive`) |
+   | `Cl` | `HCl` (`35.976678`) | `Cl-` (`34.969401`, `negative`) |
+   | `Br` | `HBr` (`79.926163`) | `Br-` (`78.918886`, `negative`) |
+   | `I` | `HI` (`127.912297`) | `I-` (`126.905020`, `negative`) |
+
+   Candidates enforce `required_neutral_min_atoms`, integer Kind & Fiehn (2007) RDBE $`\ge 0`$, natural-product element ratios, tolerance $`\pm \max(15\text{ ppm}, 1.5\sigma_{\text{ppm}, u})`$ (auto-widening to $`\pm 25\text{ ppm}`$ if empty), and union with a standalone database formula table (`C_max = 256` pre-pruning).
+
+3. **Formula Cross-Attention Head (`2,518,784` Params) and `Bio-Core+` Bypass**: Conditioning on frozen `z_mol` (`512`-dim) and `aux_preds` (`32`-dim), `FormulaCrossAttentionHead` (`d_head = 256`, `n_heads = 8`, `n_layers = 2`, `d_ff = 640`, `num_ctx_tokens = 4`, `dropout = 0.1`, temperature clamped to `[0.1, 10.0]`) cross-attends `4` learned context tokens against `32`-dim per-candidate formula feature vectors (`FORMULA_CAND_FEAT_DIM = 32` in `featurize_formula_candidate`):
+   - **Dimensions `0..11`**: $`\log(1 + c_e)`$ across `ALL_FORMULA_ELEMENTS` (`C, H, N, O, P, S, F, Cl, Br, I, B, Si`).
+   - **Dimensions `12..23`**: binary element presence indicators $`\mathbb{I}[c_e > 0]`$.
+   - **Dimensions `24..31`**: scaled signed mass residual $`\operatorname{clip}(\text{ppm} / \max(\sigma_{\text{ppm}}, 10), -5, 5)`$, unsigned $`|\text{ppm}|`$ ratio, MS2 intensity-weighted subformula coverage (`[0, 1]`), scaled subformula $`\text{ppm} / 20`$, normalized $`\text{RDBE} / 20`$, biological prior $`\log \pi_{\text{bio}} / 10`$, binary DB-union flag `from_db_union`, and Bernoulli element log-likelihood $`\ell_{\text{elem}} / 10`$ computed over `AUX_ELEMENTS` with probabilities clipped to `[1e-4, 1 - 1e-4]`:
 
 ```math
-P(f_c \mid \mathcal{B}_u) = \frac{\exp(s_c / T_f)}{\sum_{j} \exp(s_j / T_f)}
+P(f_c \mid \mathcal{B}_u) = \frac{\exp(s_c / T_f)}{\sum_{j} \exp(s_j / T_f)}, \qquad \ell_{\text{elem}}(f_c) = \sum_{e \in \text{AUX}} \left[ y_{c,e} \log p_e + (1 - y_{c,e}) \log(1 - p_e) \right]
 ```
 
 Adaptive propagation (`select_top_k_formulas`) selects $`K_f = 5`$ formulas for $`\hat{M}_u \le 500\text{ Da}`$ and $`K_f = 8`$ above $`500\text{ Da}`$ until cumulative posterior reaches `0.995` (minimum `3`, unless top-1 confidence exceeds `0.98`). Independently, Engine B performs an unconstrained `+-25 ppm` `Bio-Core+` bypass query eliminating high-mass Stage 1 formula misses.
@@ -196,7 +208,7 @@ flowchart LR
 
     GT --> HG
     CE --> FT
-    SET -. "Symmetric Mass-Bucket InfoNCE" .- GT
+    SET <-->|Symmetric Mass-Bucket InfoNCE| GT
 ```
 
 ### 4.1 Tensor Contracts and Mask Polarity Invariants
@@ -304,7 +316,7 @@ eliminates empty-bin normalization dilution while keeping gradients finite when 
 
 At **Stage 2B inference** ([features.py](../src/specworld/ranking/features.py)), `p_unexp` is explicitly dropped and physical ion cells are renormalized to sum to `1.0` (`renormalize_physical=True`) prior to computing Forward Spectral Entropy and Modified Cosine, while unexplained residual $`R(G)`$ evaluates strictly inside $`\delta_H \in [-4, +4]`$ excluding `+1`/`+2` isotopes.
 
-2. **Symmetric Mass-Bucketed InfoNCE ($`\mathcal{L}_{\text{CL}}`$)**: Minibatches pack $`4\text{--}8`$ structural isomers per formula/$`\pm 15\text{ ppm}`$ mass bucket (`hard_negatives.py`), computing bidirectional contrastive loss between $`\mathbf{z}_{\text{mol}}`$ and $`\mathbf{z}_{\text{graph}}`$ (augmented with an optional stop-grad `Bio-Core+` queue in Stage B and `0.1` single-spectrum alignment).
+2. **Symmetric Mass-Bucketed InfoNCE ($`\mathcal{L}_{\text{CL}}`$)**: Minibatches pack $`4\text{ to }8`$ structural isomers per formula/$`\pm 15\text{ ppm}`$ mass bucket (`hard_negatives.py`), computing bidirectional contrastive loss between $`\mathbf{z}_{\text{mol}}`$ and $`\mathbf{z}_{\text{graph}}`$ (augmented with an optional stop-grad `Bio-Core+` queue in Stage B and `0.1` single-spectrum alignment).
 3. **Weighted 4096-Bit Fingerprint Loss ($`\mathcal{L}_{\text{fp}}`$)**: Bit-weighted BCE with $`w_d = \min(5.0, \sqrt{(1 - \pi_d)/(\pi_d + 10^{-4})})`$.
 4. **EMA Cross-Spectrum Prediction ($`\mathcal{L}_{\text{xspec}}`$) & Auxiliary Loss ($`\mathcal{L}_{\text{aux}}`$)**: Predicts held-out EMA single-spectrum latents ($`\beta_{\text{EMA}} = 0.996`$) on $`S_u \ge 2`$ bags alongside 32-dim element/descriptor targets.
 
@@ -319,8 +331,14 @@ At **Stage 2B inference** ([features.py](../src/specworld/ranking/features.py)),
 
 ### 5.2 Engine C: Formula-Delta Analog Edits & Deadlock-Free SAFE Diffusion
 
-- **Route C1 (`analog_transforms.py`, `analog_generator.py`)**: Computes exact formula delta $`\Delta F = (\Delta \mathbf{h}, \Delta H)`$ from Engine A/B seed analogs toward Stage 1 target formulas, applying `51` curated bidirectional enzymatic SMARTS transformations plus $`\Delta F`$-indexed single-cut MMPs (with $`\Delta F = 0`$ regioisomer shifts and 2-step beam search), strict valence/Bredt sanitization, and exact full-formula verification.
-- **Route C2 (`safe_codec.py`, `safe_diffusion.py`)**: `16,378,304`-parameter 6-layer DiT masked discrete diffusion decoder (with architectural parity `SafeAutoregressiveDecoder` fallback) operating over an explicit `128`-token BRICS SAFE vocabulary (`DELTA_TABLE`). During denoising, candidate unmasking commits tokens sequentially while decrementing remaining heavy-atom vector $`\mathbf{R} = \mathbf{h}_{\text{target}} - \sum \Delta[v]`$ and mask count $`m`$:
+- **Route C1 (`analog_transforms.py`, `analog_generator.py`)**: Computes exact sparse signed formula deltas from Engine A/B seed analogs toward Stage 1 target formulas (`compute_formula_delta`, `subtract_formula_deltas`, `invert_formula_delta`):
+
+```math
+\Delta F_{\text{tot}} = (\mathbf{h}_{\text{tgt}}, H_{\text{tgt}}) - (\mathbf{h}_{\text{src}}, H_{\text{src}}), \qquad \Delta F_{\text{rem}} = \Delta F_{\text{tot}} - \Delta F_1
+```
+
+Applying `51` curated bidirectional enzymatic SMARTS transformations plus up to `2,500` $`\Delta F`$-indexed single-cut MMPs, Route C1 executes exact 1-step transformation lookups, $`\Delta F = 0`$ regioisomer shifts, and meet-in-the-middle 2-step beam search (`beam_width = 24`, `max_step1_per_seed = 16`, `max_c1_candidates = 60`), enforcing strict valence sanitization, anti-Bredt checks, `max_sa_score = 7.5`, and exact full-formula verification.
+- **Route C2 (`safe_codec.py`, `safe_diffusion.py`)**: `16,378,304`-parameter 6-layer DiT masked discrete diffusion decoder (`d_model = 384`, `n_heads = 6`, `n_layers = 6`, `d_ff = 1536`, `adaln_rank = 192`, `max_seq_len = 160`, `d_mol = 512`, `fp_bits = 4096`, `dropout = 0.1`, with architectural parity `SafeAutoregressiveDecoder` fallback) operating over an explicit `128`-token BRICS SAFE vocabulary (`DELTA_TABLE`). During denoising, candidate unmasking commits tokens sequentially while decrementing remaining heavy-atom vector $`\mathbf{R} = \mathbf{h}_{\text{target}} - \sum \Delta[v]`$ and mask count $`m`$:
   - Masks any token $`v`$ exceeding remaining element budget $`\mathbf{R}`$.
   - Whenever $`m = \sum_e R_e`$, masks all zero-atom syntax/ring tokens.
   - Whenever $`\sum_e R_e = 0`$, masks all heavy-atom tokens and permits termination.
@@ -341,9 +359,27 @@ Merged candidates deduplicated on `metric_ik14` are scored across **28 orthogona
 | Structural Meta (`4`) | `prec_abs_ppm_err`, `np_likeness`, `sa_score`, `edit_steps` | Mass error, NP-likeness, SA penalty, C1/C2 edit distance (`-1.0` if non-C) |
 | Pool & Bag Context (`4`) | `z_cos_pool`, `z_fwd_ent_pool`, `margin_fwd_ent_top1`, `bag_num_spectra` | Within-candidate-pool z-scores, margin vs pool leader, and bag size $`S_u`$ |
 
-In [reranker.py](../src/specworld/ranking/reranker.py), `Stage3MetaReranker` enforces an automated `SplitLeakageError` barrier rejecting any lockbox or quarantined molecules, groups folds strictly by `cluster_id` / `metric_ik14`, fits a 4-model ensemble (`LGBMClassifier`, `LGBMRanker` `lambdarank`, `CatBoostClassifier`, and `ListNetNoneMLP` with explicit pool-conditioned `NONE` absent logit), and calibrates via 1D regularized `PlattCalibrator` (persisted natively without insecure pickle code in `.txt`, `.cbm`, and `.pt`).
+In [reranker.py](../src/specworld/ranking/reranker.py), `Stage3MetaReranker` enforces an automated `SplitLeakageError` barrier rejecting any lockbox or quarantined molecules, groups folds strictly by `cluster_id` / `metric_ik14`, fits a 4-model ensemble blended with fixed weights `(0.35, 0.25, 0.25, 0.15)` (`LGBMClassifier`, `LGBMRanker` `lambdarank`, `CatBoostClassifier`, and `ListNetNoneMLP`), and calibrates ensemble outputs via regularized 1D `PlattCalibrator` (persisted natively without insecure pickle code in `.txt`, `.cbm`, and `.pt`).
 
-Finally, [slot_allocator.py](../src/specworld/ranking/slot_allocator.py) computes hierarchical posteriors:
+Within `ListNetNoneMLP` (`hidden_dims = (128, 64)`, LayerNorm, SiLU, `dropout = 0.15`), standardized candidate feature vectors yield hidden states $`\mathbf{h}_i = f_{\text{enc}}(\mathbf{x}_i)`$, pooled bag statistics $`\mathbf{z}_{\text{pool}} = [\bar{\mathbf{h}},\, \max_i \mathbf{h}_i]`$, candidate logits $`\ell_i = \mathbf{w}_c^\top \mathbf{h}_i + b_c`$, and a pool-conditioned absence logit $`\ell_{\text{NONE}} = f_{\text{NONE}}(\mathbf{z}_{\text{pool}})`$ normalized jointly over $`N + 1`$ outcomes (`predict_bag_probs`):
+
+```math
+P(\text{cand}_i \mid \mathcal{P}_u) = \frac{\exp(\ell_i)}{\exp(\ell_{\text{NONE}}) + \sum_{j=1}^{N} \exp(\ell_j)}, \qquad P(\text{NONE} \mid \mathcal{P}_u) = \frac{\exp(\ell_{\text{NONE}})}{\exp(\ell_{\text{NONE}}) + \sum_{j=1}^{N} \exp(\ell_j)}
+```
+
+Blended ensemble logits $`s_i`$ are calibrated on out-of-fold validation predictions using `PlattCalibrator` (`calibration_lr = 0.05`, `calibration_steps = 200`), minimizing binary cross-entropy with $`10^{-3}(w^2 + b^2)`$ L2 regularization ($`w \ge 10^{-3}`$):
+
+```math
+p_{\text{cal}}(s_i) = \sigma\!\left(w \cdot \operatorname{clip}\!\left(\frac{s_i - \mu}{\max(\sigma_s, 10^{-8})},\, -15,\, 15\right) + b\right)
+```
+
+Finally, [slot_allocator.py](../src/specworld/ranking/slot_allocator.py) modulates base novelty class priors $`(p_1, p_2, p_3)`$ dynamically per bag using strongest Engine A Flash Entropy $`S_{\text{ent}} = \max_{c \in \text{EngA}} \text{ent}(c)`$ (`lib_max_ent`) and $`a_{\text{abs}} = \operatorname{clip}(P(\text{NONE} \mid \mathcal{P}_u), 0, 1)`$. Letting $`a_{\text{boost}} = \sigma(7.0\,(S_{\text{ent}} - 0.65))`$ when Engine A candidates exist (else `0.05`):
+
+```math
+\tilde{w}_1 = \max\!\left(p_1 (0.2 + 2.5\,a_{\text{boost}})(1.1 - 0.5\,a_{\text{abs}}),\, 10^{-3}\right), \quad \tilde{w}_2 = \max\!\left(p_2 (1.0 + 0.3\,a_{\text{abs}}),\, 10^{-3}\right), \quad \tilde{w}_3 = \max\!\left(p_3 (0.9 + 0.6\,a_{\text{abs}}),\, 10^{-3}\right)
+```
+
+After normalizing $`(w_1, w_2, w_3)`$ and applying a $`1.25\times`$ weight boost for verified Engine A timsTOF hits (`lib_timstof_hit > 0.5`), hierarchical candidate posteriors combine formula, route, and Stage 3 score:
 
 ```math
 P(G_c \mid \mathcal{B}_u) \propto P(F(G_c) \mid \mathcal{B}_u)\, P(\text{route}(G_c) \mid \mathcal{B}_u, F)\, P(G_c \mid \mathcal{B}_u, F, \text{route})

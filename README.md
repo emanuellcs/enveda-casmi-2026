@@ -1,6 +1,6 @@
 # specworld: Bidirectional World Model for Enveda CASMI 2026
 
-`specworld` is an original, physics-grounded Python 3.12 scientific machine learning package for **2D small-molecule structure elucidation from high-resolution LC-MS/MS spectra**, engineered from first principles for the **Enveda CASMI 2026** challenge.
+> **Abstract**: `specworld` is an original, physics-grounded Python 3.12 scientific machine learning framework for 2D small-molecule structure elucidation from high-resolution LC-MS/MS spectra, engineered from first principles for the **Enveda CASMI 2026** challenge. By integrating a `68,820,934`-parameter bidirectional world model (sub-mDa pairwise $`\Delta m/z`$ encoder, set fusion, cleavage-aware 2D graph transformer, and Numba subformula-basis forward fragmentation simulator) with multi-route candidate synthesis (cross-adduct Engine A library search, open-licensed `Bio-Core+` Engine B retrieval, and formula-delta SMARTS/MMP edits paired with deadlock-free formula-constrained SAFE diffusion in Engine C), `specworld` ranks unified candidates via out-of-fold meta-reranking and minimax-hedged Top-25 allocation for `MRR@25`.
 
 The system couples a **`68,820,934`-parameter Unified Bidirectional World Model** (pairwise $`\Delta m/z`$ peak encoder, multi-spectrum set fusion transformer, cleavage-aware 2D molecular graph backbone, and Numba-accelerated hierarchical subformula-basis forward fragmentation simulator) with three complementary retrieval and synthesis routes: cross-adduct spectral library search (**Engine A**), open-licensed `Bio-Core+` structure retrieval with extensible PubChem shards (**Engine B**), and formula-delta-directed enzymatic/MMP analog editing paired with deadlock-free formula-constrained SAFE generation (**Engine C**). All candidates undergo physical forward verification, cluster-disjoint meta-reranking with an explicit absence logit, and minimax-hedged Top-25 submission allocation targeting Mean Reciprocal Rank at 25 (`MRR@25`).
 
@@ -151,6 +151,15 @@ docker run --rm --platform linux/amd64 --network=none \
 8. **Run Phase-Separated Dual-T4 Submission**: `specworld infer-kaggle --config configs/inference/kaggle_dual_t4.yaml --test-parquet ... --out submission.csv` (or invoke `infer-phase1`, `infer-shard`, and `infer-merge` individually)
 
 Stateless notebooks in [notebooks/colab_launcher.ipynb](notebooks/colab_launcher.ipynb) and [notebooks/kaggle_submission.ipynb](notebooks/kaggle_submission.ipynb) wrap these CLI commands for Google Colab (Blackwell G4 `sm_120` with `torch>=2.7.0` or L4 fallback) and Kaggle 2x T4 (`OMP_NUM_THREADS=2`, `/kaggle/input/datasets/metric/rdkit-2026-3-3-wheel` RDKit pin fallback).
+
+---
+
+## Scientific Governance and Reproducibility
+
+- **Deterministic Metric Canonicalization (`rdkit==2026.03.3`)**: Both `Dockerfile.dev` and `cli.py` enforce `assert_rdkit_version("2026.03.3")` paired with `seed_everything` (`42`), eliminating cross-version InChI/tautomer canonicalization drift between local training and Kaggle scoring.
+- **Strict Declarative Configuration**: All YAML configs validate against Pydantic v2 schemas configured with `ConfigDict(extra="forbid")` (`src/specworld/config.py`) before execution starts.
+- **Open-Licensed Chemical Priors (`Bio-Core+`)**: Reference databases incorporate open public resources (COCONUT 2.0, LOTUS, ChEBI, NPAtlas, HMDB, ChEMBL, PubChemLite, and annotated PubChem) while excluding proprietary datasets such as DrugBank by policy.
+- **Anti-Leakage Isolation & Safe Persistence**: Stage 3 models serialize natively without insecure pickle code (`.txt`, `.cbm`, `.pt`, `.safetensors`, `.json`) and enforce automated `SplitLeakageError` gates across cluster-disjoint CV and locked evaluation partitions (`--allow-lockbox`).
 
 ---
 

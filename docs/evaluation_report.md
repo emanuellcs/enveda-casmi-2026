@@ -82,6 +82,14 @@ Enforced programmatically in [splits.py](../src/specworld/data/splits.py), [prep
 | `lockbox_timstof` | Untouched ~90 `enveda-np-examples` NPs | **Excluded (all libs)** | Other libs | Included | Excluded | **Blocked (`SplitLeakageError`)** | `--allow-lockbox` |
 | `lockbox_np` | Untouched cluster-disjoint NPs | **Excluded** | **Excluded** | C2 in / C3 out | **Purged (< 0.70)** | **Blocked (`SplitLeakageError`)** | `--allow-lockbox` |
 
+### 2.3 Programmatic Anti-Leakage Enforcement and CV Protocol
+
+Leak-free separation is enforced in code rather than by convention alone:
+1. **Hard Split Barriers (`assert_no_split_leakage`)**: In [reranker.py](../src/specworld/ranking/reranker.py), `FORBIDDEN_TRAIN_SPLITS = {"lockbox_timstof", "lockbox_np", "quarantined"}` is checked before any Stage 3 model fitting; any violation immediately raises `SplitLeakageError`.
+2. **Cluster-Disjoint Cross-Validation (`_group_keys_for_bags`)**: Stage 3 out-of-fold validation executes `GroupKFold(n_splits=5)` keyed strictly by structural `cluster_id` (falling back to canonical `metric_ik14` if missing), preventing close Tanimoto (`>= 0.70`) analogs from appearing in both calibration training and OOF folds.
+3. **Purged External Priors & Generative Seeds**: Validation Class 2/3 evaluation explicitly excludes true held-out `metric_ik14` targets from Engine A, removes Class 3 structures from Engine B, purges structural analogs (`Tanimoto >= 0.70`) from MMP rule mining, and trains Route C2 SAFE diffusion strictly on purged molecular pools.
+4. **Lockbox CLI Guard (`--allow-lockbox`)**: Both `lockbox_timstof` and `lockbox_np` remain skipped by `evaluate-3tier` unless `--allow-lockbox` is explicitly supplied during final P7 evaluation.
+
 ---
 
 ## 3. Full-Corpus Training, Lockbox, and Subgroup Scoreboards (Pending P1-P7)

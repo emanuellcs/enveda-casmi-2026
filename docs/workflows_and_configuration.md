@@ -1,6 +1,24 @@
 # Workflows, Declarative Configuration, and Offline Deployment
 
-This document details the YAML configuration hierarchy, all 12 `specworld` CLI commands, open-licensed database indexing workflows, and cross-environment deployment instructions across local CPU Docker, Google Colab (Blackwell G4 / L4 fallback), and Kaggle's offline dual-T4 runtime.
+This document details the YAML configuration hierarchy, all 12 `specworld` CLI commands, open-licensed database indexing workflows, stage hyperparameter tables, native artifact serialization contracts, and cross-environment deployment instructions across local CPU Docker, Google Colab (Blackwell G4 / L4 fallback), and Kaggle's offline dual-T4 runtime.
+
+---
+
+## 0. End-to-End Training and Evaluation Lifecycle (P0 to P7)
+
+```mermaid
+flowchart TD
+    P0["P0: Curation, 3-Tier Splits, H(G) LMDB, MMP Mining, and Indexes"] --> P1["P1: World Model Stage A (68.82M, bf16, 22 Epochs)"]
+    P1 --> P2["P2: World Model Stage B (NP Tuning, 25% Enveda-180, Bio-Core Queue)"]
+    P2 --> P3["P3: Stage 1 Formula Head (2.52M) and Bio-Core+ z_graph FAISS"]
+    P2 --> P4["P4: Controlled 4-Axis Ablations on 20% Stratified Subset"]
+    P3 --> P5["P5-P6: SAFE Diffusion Pretrain (16.38M) and Spectrum Alignment"]
+    P5 -->|Yield >= 25% and Valid >= 92%| P7["P7: 5-Fold Stage 3 OOF CV, Platt Calibration, and Lockbox Eval"]
+    P5 -->|Below Pre-P6 Gate| AR["Fallback: Switch Route C2 to SafeAutoregressiveDecoder"]
+    AR --> P7
+    P4 --> P7
+    P7 --> KAG["Offline Kaggle Dual-T4 Inference: Phase I -> Shards -> submission.csv"]
+```
 
 ---
 
@@ -31,6 +49,29 @@ Environment tokens `${SPECWORLD_DATA_DIR}` and `${SPECWORLD_OUT_DIR}` expand aut
 | [meta_reranker.yaml](../configs/ranking/meta_reranker.yaml) | `reranker`, `allocator` | `MetaRerankerTaskConfig` (`ranking/reranker.py`) | 5-fold CV GBDT + ListNet-NONE + Platt calibration + minimax allocator |
 | [kaggle_dual_t4.yaml](../configs/inference/kaggle_dual_t4.yaml) | `inference` | `KaggleInferenceTaskConfig` (`pipelines/infer_kaggle.py`) | 2 GPU workers, `OMP_NUM_THREADS=2`, `18000s` (5h) watchdog, `fp16` GPU |
 
+### 1.2 Stage Hyperparameter Reference Tables
+
+#### Unified World Model Stage A vs Stage B (`world_model_stage_a.yaml` / `world_model_stage_b.yaml`)
+
+| Hyperparameter Group | Stage A Default | Stage B Default | Operational Purpose |
+| :--- | :---: | :---: | :--- |
+| Optimization (`epochs`, `lr`, `min_lr`) | `22`, `3.0e-4`, `1.0e-5` | `10`, `8.0e-5`, `5.0e-6` | Cosine schedule with `warmup_ratio=0.05`, `weight_decay=0.05`, `grad_clip_norm=1.5` |
+| Batch & Bucketing (`B_mol`, `accum`, `bucket`) | `128`, `1`, `4..8` | `128`, `1`, `4..8` | Hard-negative $`\pm 15\text{ ppm}`$ isomer buckets with `ema_decay=0.996` |
+| Early Stop & Replay (`patience`, `enveda_180`) | `3`, `null` | `2`, `0.25` | NP domain replay and `inverse_sqrt_adduct_weight` in Stage B |
+| Contrastive Queue (`use_biocore_queue`) | `false` | `true` (`cap=65536`, `64/mol`) | Stop-gradient negative chemical bank from `Bio-Core+` |
+| Bag & Modality Dropout | `0.25 / 0.25 / 0.15` | `0.25 / 0.25 / 0.15` | Single-spectrum, instrument, and base-peak dropout plus $`\pm 12\text{ ppm}`$ jitter |
+| Precision & Tensor Bounds | `bf16`, `V=96, E=160, K=512` | `bf16`, `V=96, E=160, K=512` | Compiled graph + subformula training (`S_max=16`) |
+
+#### Stage 1 Formula Head, Route C1/C2 Synthesis, Stage 3 Reranker, and Dual-T4 Inference
+
+| Subsystem & Config | Verified Key Parameters |
+| :--- | :--- |
+| **Stage 1 Formula Head** (`formula_head.yaml`) | `d_head=256`, `n_heads=8`, `n_layers=2`, `d_ff=640`, `num_ctx_tokens=4`, `c_max=256`, `halogen_prob_threshold=0.05`; `epochs=15`, `batch_size=64`, `lr=5.0e-4`, `val_recall5_gate=0.93`, `val_fluorinated_recall5_gate=0.88` |
+| **Route C1 Analog Edits** (`analog_edits.yaml`) | `use_enzymatic_smarts=true`, `max_mmp_rules=2500`, `min_mmp_support=2`, `max_rgroup_heavy=12`, `max_seed_analogs=30`, `beam_width=24`, `max_step1_per_seed=16`, `max_c1_candidates=60`, `max_c2_candidates=40`, `max_sa_score=7.5`, `max_ppm_error=15.0`, `reject_anti_bredt=true` |
+| **Route C2 SAFE Diffusion** (`safe_diffusion_pretrain.yaml`) | `architecture=diffusion`, `vocab_size=128`, `max_seq_len=160`, `d_model=384`, `n_heads=6`, `n_layers=6`, `d_ff=1536`, `adaln_rank=192`; pretrain `35` epochs, `batch_size=512`, `lr=3.0e-4`, `scaffold_cond_prob=0.5`, `fp_noise_std=0.15`, `fp_dropout_p=0.10`, `sample_steps=32`, `pre_p6_yield_gate=0.25`, `pre_p6_validity_gate=0.92` |
+| **Stage 3 Reranker & Allocator** (`meta_reranker.yaml`) | `n_folds=5`, `top_k_stage2a=120`, `top_k_stage2b=40`, `stage2b_ppm_tol=15.0`, `stage2b_delta_h=-4..4`, `lgb_num_leaves=31`, `lgb_n_estimators=400`, `catboost_depth=6`, `catboost_iterations=400`, `mlp_hidden_dims=[128, 64]`, `blend_weights=[0.35, 0.25, 0.25, 0.15]`, `max_slots=25`, `mild_tail_floor_class1_low=0.03`, `mild_tail_floor_other=0.02`, `enable_minimax_hedge=true` |
+| **Dual-T4 Inference** (`kaggle_dual_t4.yaml`) | `engine_a_topk=40`, `engine_b_biocore_prefilter=120`, `engine_b_pubchem_prefilter=80`, `engine_b_topk=80`, `stage2b_verify_top_m=60`, `c2_samples_per_formula=32`, `c2_sample_steps=24`, `num_gpu_workers=2`, `omp_num_threads=2`, `watchdog_max_seconds=18000.0`, `use_fp16_gpu=true` |
+
 ---
 
 ## 2. Unified `specworld` CLI Reference (All 12 Subcommands)
@@ -51,6 +92,27 @@ All orchestration entrypoints execute through [cli.py](../src/specworld/pipeline
 | `infer-shard` | `infer_kaggle.py` | `--shard-path`, `--out-parquet`, `--watchdog-seconds` | Isolated worker `phase2_shard_{i}.parquet` (`fp16`/watchdog safe) |
 | `infer-merge` | `infer_kaggle.py` | `--manifest`, `--shard-parquets`, `--out` | `submission.csv` (or `.parquet`) + `inference_report.json` |
 | `infer-kaggle` | `infer_kaggle.py` | `--test-parquet`, `--out`, all ckpts & indexes | Complete Phase I -> dual-worker subprocess Phase II -> Phase III orchestration |
+
+### 2.1 Artifact Persistence Formats and `--override` Examples
+
+All persistent outputs eschew unsafe arbitrary `pickle` deserialization for model parameters, storing weights and calibrated rankers in native or structured binary formats alongside JSON provenance:
+- **Neural Checkpoints (`.safetensors`, `.pt`)**: PyTorch parameter tensors alongside explicit Pydantic `model_config` and `train_config` dictionaries (plus EMA state, optimizer state, scheduler state, and RNG states in atomic 30-minute rolling checkpoints).
+- **Stage 3 Ensemble Artifacts (`.txt`, `.cbm`, `.pt`, `.json`)**: LightGBM models serialize via Booster text files (`.txt`), CatBoost models via native `.cbm` binary format, `ListNetNoneMLP` via `.pt` state dictionaries, and feature means/stds, `PlattCalibrator` constants, `blend_weights`, and allocator rules in `reranker_meta.json` and `allocator_config.json`.
+- **Tabular Scientific Tables (`.parquet`, `.csv`)**: Intermediate molecule/spectrum stores, shard handoffs, evaluation predictions, and final CASMI competition submissions serialized atomically via temporary file write + rename.
+
+Dot-delimited CLI overrides enable rapid fallback switching or single-run hyperparameter sweeps without duplicating YAML templates:
+
+```bash
+# L4 GPU fallback for World Model Stage A (matching Section 5 compute plan)
+specworld train-world-model --config configs/models/world_model_stage_a.yaml \
+  --override train.batch_size_mol=32 train.grad_accum_steps=4 model.grad_checkpoint_pair=true \
+  --resume auto --data-dir "$SPECWORLD_DATA_DIR/prepared" --out "$SPECWORLD_OUT_DIR/wm_a"
+
+# Pre-P6 autoregressive fallback if SAFE diffusion exact-H yield falls below 0.25
+specworld train-diffusion --config configs/models/safe_diffusion_pretrain.yaml \
+  --override train.architecture=ar \
+  --structures-input "$SPECWORLD_DATA_DIR/prepared/molecules.parquet" --out "$SPECWORLD_OUT_DIR/safe_ar"
+```
 
 ---
 

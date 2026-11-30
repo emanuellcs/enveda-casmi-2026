@@ -107,6 +107,21 @@ In [graph_features.py](../src/specworld/chemistry/graph_features.py), `canonical
 
 Pairwise shortest-path distance matrix `spd_mat` (`int64[V, V]`) is clipped to `SPD_MAX = 13` with zero diagonal (`np.fill_diagonal(spd_mat, 0)`). Training caps graphs at `V_max = 96`, `E_max = 160`; Stage 2B verification expands bounds to `V_max = 128`, `K_max = 768`.
 
+### 3.3 32-Dim Auxiliary Element and Descriptor Targets (`datasets.py`)
+
+Implemented in `compute_aux_targets_32` inside [datasets.py](../src/specworld/data/datasets.py) (`AUX_TARGET_DIM = 32`), the inverse World Model auxiliary head predicts 32 finite continuous/binary molecular descriptors over `AUX_ELEMENTS = ("N", "O", "P", "S", "F", "Cl", "Br", "I", "B", "Si")`:
+
+| Dimensions | Feature Block | Exact Formula in `compute_aux_targets_32` |
+| :---: | :--- | :--- |
+| `0..9` | Element Presence (`10`) | Binary indicator $`\mathbb{I}[c_e > 0]`$ for each $`e \in \text{AUX\_ELEMENTS}`$ |
+| `10..19` | Log Element Counts (`10`) | Scaled multiplicity $`\log(1 + c_e)`$ across `AUX_ELEMENTS` |
+| `20..25` | Size & Ring Topology (`6`) | `n_heavy / 50.0`, `n_rings / 10.0`, `n_arom / 6.0`, `n_hbd / 10.0`, `n_hba / 15.0`, `n_rot / 15.0` |
+| `26..29` | Physicochemical Descriptors (`4`) | `tpsa / 200.0`, `fsp3` (`CalcFractionCSP3`), `rdbe / 20.0`, `qed_val` (`QED.qed(mol)`, fallback `0.5`) |
+| `30` | Normalized `sa_proxy` (`1`) | $`\operatorname{clip}((1.0 + 0.4\, n_{\text{rings}} + 0.1\, n_{\text{rot}} + \text{chiral\_proxy}) / 10.0,\, 0.0,\, 1.0)`$ |
+| `31` | Normalized `np_proxy` (`1`) | $`\operatorname{clip}(0.5 + 0.8\,(n_{\text{O}}/n_{\text{heavy}}) + 0.4\,f_{\text{sp}^3} - 0.5\,(n_{\text{N}}/n_{\text{heavy}}),\, 0.0,\, 1.0)`$ |
+
+where `chiral_proxy` $`= 0.05\, n_{\text{rings}} + 0.04\, (n_{\text{heavy}} / \max(n_{\text{rings}} + 1.0,\, 1.0))`$. Dimensions `0..9` pass directly into `FormulaCrossAttentionHead` halogen gating and Bernoulli element log-likelihood scoring.
+
 ---
 
 ## 4. 4096-Bit Block Fingerprint Layout and Bayesian LLR Scoring
@@ -134,15 +149,48 @@ To support extended `PubChemShardStore` tail screening in `stage2a_prefilter.py`
 
 ### 5.1 Curated Closed-Shell Neutral Losses (`NEUTRAL_LOSSES`, 21 Entries)
 
-In [subformula_basis.py](../src/specworld/chemistry/subformula_basis.py), Tier 0 parent losses cover all `21` curated closed-shell stoichiometries (`0 = NONE`, plus `20` chemical losses across oxygenates, amines, sulfates, phosphates, and halides):
-- **Primary NP / Lipid / Organic Losses (`tier3_enabled = True`)**: `H2O`, `2H2O`, `3H2O`, `NH3`, `CO`, `CO2`, `C2H2O` (ketene).
-- **Extended Heteroatom & Inorganic Conjugates (`tier3_enabled = False`)**: `2CO2`, `CH2O`, `CH4O`, `C2H4`, `SO3`, `HPO3`, `H3PO4`, `H2SO4`, `HCl`, `HF`, `HBr`, `CH2O2`, `C2H4O2`.
+In [subformula_basis.py](../src/specworld/chemistry/subformula_basis.py), Tier 0 parent losses span all `21` curated closed-shell neutral loss entries (`nl_id` `0` through `20`), whereas Tier 3 secondary neutral losses operate over the subset marked `tier3_enabled = True`:
 
-### 5.2 Enzymatic SMARTS and MMP Constraints (`analog_transforms.py`)
+| `nl_id` | Loss Symbol | Heavy-Atom Delta (`heavy_delta`) | Hydrogen Delta (`h_delta`) | Tier 3 Secondary Enabled (`tier3_enabled`) |
+| :---: | :--- | :--- | :---: | :---: |
+| `0` | `NONE` | None | `0` | `False` |
+| `1` | `H2O` | `O:1` | `2` | `True` |
+| `2` | `2H2O` | `O:2` | `4` | `True` |
+| `3` | `3H2O` | `O:3` | `6` | `True` |
+| `4` | `NH3` | `N:1` | `3` | `True` |
+| `5` | `CO` | `C:1, O:1` | `0` | `True` |
+| `6` | `CO2` | `C:1, O:2` | `0` | `True` |
+| `7` | `2CO2` | `C:2, O:4` | `0` | `False` |
+| `8` | `C2H2O` | `C:2, O:1` | `2` | `True` |
+| `9` | `CH2O` | `C:1, O:1` | `2` | `False` |
+| `10` | `CH4O` | `C:1, O:1` | `4` | `False` |
+| `11` | `C2H4` | `C:2` | `4` | `False` |
+| `12` | `SO3` | `O:3, S:1` | `0` | `False` |
+| `13` | `HPO3` | `O:3, P:1` | `1` | `False` |
+| `14` | `H3PO4` | `O:4, P:1` | `3` | `False` |
+| `15` | `H2SO4` | `O:4, S:1` | `2` | `False` |
+| `16` | `HCl` | `Cl:1` | `1` | `False` |
+| `17` | `HF` | `F:1` | `1` | `False` |
+| `18` | `HBr` | `Br:1` | `1` | `False` |
+| `19` | `CH2O2` | `C:1, O:2` | `2` | `False` |
+| `20` | `C2H4O2` | `C:2, O:2` | `4` | `False` |
+
+### 5.2 Enzymatic SMARTS, Synthetic Accessibility, and MMP Constraints (`analog_transforms.py`)
 
 Implemented in [analog_transforms.py](../src/specworld/chemistry/analog_transforms.py) and tested in [test_analog_and_safe.py](../tests/test_analog_and_safe.py):
 - `ENZYMATIC_TRANSFORMS` contains `51` bidirectional metabolic and biosynthetic reaction rules (hydroxylation, oxidation/reduction, O-/N-methylation & demethylation, acetylation/deacetylation, sulfation, phosphorylation, halogenation/dehalogenation, ring-opening hydration, decarboxylation, and conjugation transfers) indexed by exact stoichiometry delta $`\Delta F = (\Delta \mathbf{h}, \Delta H)`$.
-- Intramolecular bifunctional transforms use outer tuple parentheses inside reactant templates, undergo explicit `UpdatePropertyCache(strict=False)` before ring perception, normalize dipolar nitrogen oxides/nitros, reject Bredt-violating small-ring bridgehead olefins/alkynes (`has_anti_bredt_strain`), and filter excessive synthetic complexity ($`\text{SA} > 7.5`$).
+- Intramolecular bifunctional transforms use outer tuple parentheses inside reactant templates, undergo explicit `UpdatePropertyCache(strict=False)` before ring perception, normalize dipolar nitrogen oxides/nitros, and filter impossible strain via `has_anti_bredt_strain` (rejecting bridgehead alkenes on rings of size $`S \le 6`$ alongside triple or cumulated double bonds inside small/medium rings of size $`\le 7`$).
+- Deterministic complexity and natural-product priors (`compute_sa_score`, `compute_np_likeness_and_bio_prior`, default gate $`\text{SA} \le 7.5`$) satisfy:
+
+```math
+\text{SA}(G) = \operatorname{clip}\!\left(1.0 + 0.45\, n_{\text{rings}} + 0.1\, n_{\text{rot}} + 0.04 \frac{n_{\text{heavy}}}{\max(n_{\text{rings}} + 1,\, 1)} + 0.5\,(n_{\text{spiro}} + n_{\text{bridge}}) + 0.6\, n_{\text{macro}},\, 1.0,\, 10.0\right)
+```
+
+```math
+\text{NP}(G) = \operatorname{clip}\!\left(0.5 + 0.8\,\frac{n_{\text{O}}}{n_{\text{heavy}}} + 0.4\,f_{\text{sp}^3} - 0.5\,\frac{n_{\text{N}}}{n_{\text{heavy}}},\, 0.0,\, 1.0\right), \qquad \log \pi_{\text{bio}}(G) = \text{NP}(G) - 0.5
+```
+
+where $`n_{\text{macro}}`$ counts rings exceeding `8` atoms.
 - Single-cut natural-product matched molecular pairs (`mine_single_cut_mmps`, default cap `max_mmp_rules = 2500`, `min_mmp_support = 2`, `max_rgroup_heavy = 12`) are mined strictly excluding held-out Val-Class 2/3 and Lockbox molecules and combined in 1-step, $`\Delta F = 0`$ regioisomer-shift, and 2-step beam edits.
 
 ### 5.3 Atom-Explicit 128-Token SAFE Vocabulary (`safe_codec.py`)
@@ -158,3 +206,25 @@ Implemented in [safe_codec.py](../src/specworld/chemistry/safe_codec.py), `SAFE_
 | Bracketed Charged/H | `74` | Explicit H/charge/aromatic variants over `C (11), N (14), O (9), S (12), P (7), Cl/Br/I (8), B (7), Si (6)`; exact unit heavy-atom increment |
 
 Because every non-control token adds either `0` or exactly `1` heavy atom (`DELTA_TABLE`), the sequential budget-commit sampler in [safe_diffusion.py](../src/specworld/models/safe_diffusion.py) preserves 100% target heavy-atom formula exactness without deadlocks.
+
+---
+
+## 6. Spectral Similarity and Residual Physics Metrics (`spectral_metrics.py`)
+
+Implemented in `float64` precision inside [spectral_metrics.py](../src/specworld/chemistry/spectral_metrics.py), Engine A retrieval and Stage 2B forward scoring share identical deterministic definitions:
+
+1. **Entropy Power Weighting (`shannon_entropy`, `apply_entropy_weight`)**: Given positive normalized intensities $`\mathbf{p}`$ with Shannon entropy $`H(\mathbf{p}) = -\sum_{p_i > 0} p_i \ln p_i`$, spectra with $`H(\mathbf{p}) < 3.0`$ undergo power weighting with exponent $`w = \operatorname{clip}(0.25 + 0.25\, H(\mathbf{p}),\, 0.25,\, 1.0)`$ (otherwise $`\mathbf{p}`$ passes unchanged). When $`\epsilon > 0`$, the zero-preserving shifted transform keeps empty bins strictly at `0.0` while keeping derivatives finite near zero:
+
+```math
+\tilde{p}_i = \frac{\max\!\left((p_i + \epsilon)^w - \epsilon^w,\, 0.0\right)}{\sum_j \max\!\left((p_j + \epsilon)^w - \epsilon^w,\, 0.0\right)}
+```
+
+2. **Flash Spectral Entropy Similarity (`spectral_entropy_similarity`)**: Filters strictly positive peaks, applies `apply_entropy_weight`, and executes 1-to-1 greedy assignment `_greedy_assign_candidates` maximizing $`p_a q_b`$ (tie-breaking on smallest $`|m_b - m_a|`$) within tolerance $`\tau_{ab} = \max(\text{da}_{\min}, \text{ppm}_{\text{tol}} \cdot 10^{-6} \max(m_a, m_b))`$ (default `ppm_tol = 15.0`, `min_da_tol = 0.005`):
+
+```math
+S_{\text{ent}}(\mathbf{p}, \mathbf{q}) = \operatorname{clip}\!\left(\frac{1}{\ln 4} \sum_{(a, b) \in \mathcal{M}} \left[ (p_a + q_b) \ln(p_a + q_b) - p_a \ln p_a - q_b \ln q_b \right],\, 0.0,\, 1.0\right)
+```
+
+3. **Shifted Modified Cosine (`modified_cosine_similarity`)**: L2-normalizes square-root intensities $`u_a \propto I_a^{0.5}`$ (`intensity_power = 0.5`), computes precursor shift $`\Delta_{\text{prec}} = m_{\text{prec},a} - m_{\text{prec},b}`$, searches shifts $`\{0.0\}`$ (if $`|\Delta_{\text{prec}}| \le \text{da}_{\min}`$) or $`\{0.0, \Delta_{\text{prec}}\}`$ via 1-to-1 greedy assignment, and returns $`\left(\operatorname{clip}\!\left(\sum_{(a,b) \in \mathcal{M}} u_a v_b,\, 0.0,\, 1.0\right),\, |\mathcal{M}|\right)`$.
+
+4. **Isotope-Excluded Unexplained Residual $`R(G)`$ (`unexplained_intensity_residual`)**: Filtering out isotope-flagged ions (`~iso_flags`), queries sorted `basis_mzs` (`> 0.0`) via binary search (`np.searchsorted`) and returns the total observed non-isotope intensity fraction lying strictly outside $`\max(\text{da}_{\min}, \text{ppm}_{\text{tol}} \cdot 10^{-6} m_i)`$ (`0.0` if no valid observed peaks remain, `1.0` if `basis_mzs` is empty).
