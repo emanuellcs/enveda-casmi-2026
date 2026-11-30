@@ -1,0 +1,35 @@
+spectral_lib:
+  ppm_tol: 15.0
+  min_da_tol: 0.005
+  mass_ppm_tol: 25.0
+  build_faiss: true
+  faiss_ivf_threshold: 4096
+  faiss_nlist: 64
+
+bio_core:
+  min_mass_da: 140.0
+  max_mass_da: 1200.0
+  max_heavy_atoms: 112
+  compact_lmdb: true
+  lmdb_map_size_mb: 128
+  build_faiss: true
+  faiss_ivf_threshold: 4096
+  faiss_nlist: 64
+  faiss_pq_m: 32
+  faiss_pq_nbits: 8
+
+pubchem_tail:
+  enabled: false
+  num_shards: 256
+  top_mi_bits: 1024
+
+stage2a:
+  bypass_ppm_tol: 25.0
+  top_k_stage2b: 200
+  tail_prescreen_k: 1000
+  block_weights: [1.0, 1.0, 1.0, 1.0]
+  fp_temp: 1.0
+  fp_clamp_eps: 0.01
+  w_cos: 1.0
+  w_llr: 0.25
+  w_bio: 0.1
