@@ -24,6 +24,7 @@ from specworld.config import (
 from specworld.data.schema import PrepareDataTaskConfig
 from specworld.models.formula_head import FormulaHeadTaskConfig
 from specworld.models.layers import WorldModelTaskConfig
+from specworld.pipelines.build_indexes import IndexBuildTaskConfig, run_build_indexes
 from specworld.pipelines.prepare_data import run_prepare_data
 from specworld.pipelines.train_formula_head import run_train_formula_head
 from specworld.pipelines.train_world_model import run_train_world_model
@@ -191,6 +192,68 @@ def build_parser() -> argparse.ArgumentParser:
         default=(),
         help="Optional dotted key=value overrides for FormulaHead config.",
     )
+
+    build_idx_parser = subparsers.add_parser(
+        "build-indexes",
+        help="Build Engine A spectral store and Engine B Bio-Core+/PubChem indexes.",
+    )
+    build_idx_parser.add_argument(
+        "--base-config",
+        default="configs/base.yaml",
+        help="Base YAML config path.",
+    )
+    build_idx_parser.add_argument(
+        "--config",
+        default="configs/retrieval/index_build.yaml",
+        help="Retrieval index build YAML config path.",
+    )
+    build_idx_parser.add_argument(
+        "--prepared-dir",
+        required=True,
+        help="Prepared data directory with spectra.parquet and molecules.parquet.",
+    )
+    build_idx_parser.add_argument(
+        "--out",
+        required=True,
+        help="Output artifact directory for Engine A, Engine B, and PubChem shards.",
+    )
+    build_idx_parser.add_argument(
+        "--biocore-input",
+        default=None,
+        help="Optional Parquet/CSV table for Bio-Core+ candidate structures.",
+    )
+    build_idx_parser.add_argument(
+        "--pubchem-input",
+        default=None,
+        help="Optional Parquet/CSV table for PubChem long-tail structures.",
+    )
+    build_idx_parser.add_argument(
+        "--world-model-config",
+        default=None,
+        help="Optional WorldModel YAML config used when encoding latents.",
+    )
+    build_idx_parser.add_argument(
+        "--world-model-ckpt",
+        default=None,
+        help="Optional Stage 1 WorldModel checkpoint for offline latent encoding.",
+    )
+    build_idx_parser.add_argument(
+        "--world-model-override",
+        nargs="*",
+        default=(),
+        help="Optional dotted key=value overrides for WorldModel config.",
+    )
+    build_idx_parser.add_argument(
+        "--device",
+        default=None,
+        help="Optional compute device override for WorldModel encoding.",
+    )
+    build_idx_parser.add_argument(
+        "--override",
+        nargs="*",
+        default=(),
+        help="Optional dotted key=value overrides for IndexBuildTaskConfig.",
+    )
     return parser
 
 
@@ -309,6 +372,40 @@ def _run_train_formula_head_cli(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _run_build_indexes_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _read_yaml_mapping(args.base_config)
+    if args.config:
+        merged = deep_merge_dicts(merged, _read_yaml_mapping(args.config))
+    if args.override:
+        merged = deep_merge_dicts(merged, parse_cli_overrides(args.override))
+    cfg = IndexBuildTaskConfig.model_validate(interpolate_env_vars(merged))
+
+    wm_cfg = None
+    if args.world_model_ckpt is not None:
+        wm_merged = _read_yaml_mapping(args.base_config)
+        if args.world_model_config:
+            wm_merged = deep_merge_dicts(wm_merged, _read_yaml_mapping(args.world_model_config))
+        if args.world_model_override:
+            wm_merged = deep_merge_dicts(
+                wm_merged, parse_cli_overrides(args.world_model_override)
+            )
+        wm_cfg = WorldModelTaskConfig.model_validate(interpolate_env_vars(wm_merged)).model
+
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+
+    return run_build_indexes(
+        prepared_dir=Path(args.prepared_dir),
+        out_dir=Path(args.out),
+        task_cfg=cfg,
+        biocore_input=args.biocore_input,
+        pubchem_input=args.pubchem_input,
+        world_model_cfg=wm_cfg,
+        world_model_ckpt=args.world_model_ckpt,
+        device_str=args.device,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI entrypoint and return POSIX exit status."""
     parser = build_parser()
@@ -327,6 +424,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "train-formula-head":
         report = _run_train_formula_head_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "build-indexes":
+        report = _run_build_indexes_cli(args)
         print(json.dumps(report, indent=2))
         return 0
     parser.error(f"Unknown command: {args.command}")
