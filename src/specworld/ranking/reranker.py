@@ -448,7 +448,9 @@ class Stage3MetaReranker:
                 n_estimators=int(self.cfg.lgb_n_estimators),
                 learning_rate=float(self.cfg.lgb_learning_rate),
                 num_leaves=int(self.cfg.lgb_num_leaves),
-                min_child_samples=min(int(self.cfg.lgb_min_child_samples), max(x_tr.shape[0] // 2, 1)),
+                min_child_samples=min(
+                    int(self.cfg.lgb_min_child_samples), max(x_tr.shape[0] // 2, 1)
+                ),
                 subsample=float(self.cfg.lgb_subsample),
                 colsample_bytree=float(self.cfg.lgb_colsample_bytree),
                 random_state=seed,

@@ -22,14 +22,24 @@ from specworld.config import (
     seed_everything,
 )
 from specworld.data.schema import PrepareDataTaskConfig
-from specworld.models.formula_head import FormulaHeadTaskConfig
-from specworld.models.layers import WorldModelTaskConfig
+from specworld.models.formula_head import FormulaHeadConfig, FormulaHeadTaskConfig
+from specworld.models.layers import WorldModelConfig, WorldModelTaskConfig
 from specworld.models.safe_diffusion import SafeDiffusionTaskConfig
 from specworld.pipelines.build_indexes import IndexBuildTaskConfig, run_build_indexes
+from specworld.pipelines.evaluate_3tier import run_evaluate_3tier
+from specworld.pipelines.infer_kaggle import (
+    KaggleInferenceTaskConfig,
+    run_infer_kaggle,
+    run_infer_merge,
+    run_infer_phase1,
+    run_infer_shard,
+)
 from specworld.pipelines.prepare_data import run_prepare_data
 from specworld.pipelines.train_diffusion import run_train_diffusion
 from specworld.pipelines.train_formula_head import run_train_formula_head
+from specworld.pipelines.train_reranker import run_train_reranker
 from specworld.pipelines.train_world_model import run_train_world_model
+from specworld.ranking.reranker import MetaRerankerTaskConfig
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -323,6 +333,115 @@ def build_parser() -> argparse.ArgumentParser:
         default=(),
         help="Optional dotted key=value overrides for SafeDiffusionTaskConfig.",
     )
+
+    tr_rank_parser = subparsers.add_parser(
+        "train-reranker",
+        help="Train Stage 3 CV meta-reranker and tune 5-mix minimax slot allocator.",
+    )
+    tr_rank_parser.add_argument("--base-config", default="configs/base.yaml")
+    tr_rank_parser.add_argument("--config", default="configs/ranking/meta_reranker.yaml")
+    tr_rank_parser.add_argument("--data-dir", required=True)
+    tr_rank_parser.add_argument("--out", required=True)
+    tr_rank_parser.add_argument("--bags-input", default=None)
+    tr_rank_parser.add_argument("--world-model-config", default=None)
+    tr_rank_parser.add_argument("--world-model-ckpt", default=None)
+    tr_rank_parser.add_argument("--formula-head-config", default=None)
+    tr_rank_parser.add_argument("--formula-head-ckpt", default=None)
+    tr_rank_parser.add_argument("--diffusion-ckpt", default=None)
+    tr_rank_parser.add_argument("--index-dir", default=None)
+    tr_rank_parser.add_argument("--mmp-bank", default=None)
+    tr_rank_parser.add_argument("--device", default="cpu")
+    tr_rank_parser.add_argument("--max-bags", type=int, default=None)
+    tr_rank_parser.add_argument("--override", nargs="*", default=())
+
+    eval_parser = subparsers.add_parser(
+        "evaluate-3tier",
+        help="Evaluate 3-tier generalization, 10 adducts, and 5-mix sensitivity.",
+    )
+    eval_parser.add_argument("--base-config", default="configs/base.yaml")
+    eval_parser.add_argument("--config", default="configs/ranking/meta_reranker.yaml")
+    eval_parser.add_argument("--data-dir", required=True)
+    eval_parser.add_argument("--reranker-dir", required=True)
+    eval_parser.add_argument("--out", required=True)
+    eval_parser.add_argument("--bags-input", default=None)
+    eval_parser.add_argument("--splits", nargs="*", default=None)
+    eval_parser.add_argument("--allow-lockbox", action="store_true")
+    eval_parser.add_argument("--allocator-config", default=None)
+    eval_parser.add_argument("--world-model-config", default=None)
+    eval_parser.add_argument("--world-model-ckpt", default=None)
+    eval_parser.add_argument("--formula-head-config", default=None)
+    eval_parser.add_argument("--formula-head-ckpt", default=None)
+    eval_parser.add_argument("--diffusion-ckpt", default=None)
+    eval_parser.add_argument("--index-dir", default=None)
+    eval_parser.add_argument("--mmp-bank", default=None)
+    eval_parser.add_argument("--device", default="cpu")
+    eval_parser.add_argument("--max-bags", type=int, default=None)
+    eval_parser.add_argument("--override", nargs="*", default=())
+
+    p1_parser = subparsers.add_parser(
+        "infer-phase1",
+        help="Run Phase I CPU/MMAP Engine A/B/C1 retrieval and write worker shards.",
+    )
+    p1_parser.add_argument("--base-config", default="configs/base.yaml")
+    p1_parser.add_argument("--config", default="configs/inference/kaggle_dual_t4.yaml")
+    p1_parser.add_argument("--test-parquet", required=True)
+    p1_parser.add_argument("--work-dir", required=True)
+    p1_parser.add_argument("--world-model-config", default=None)
+    p1_parser.add_argument("--world-model-ckpt", default=None)
+    p1_parser.add_argument("--formula-head-config", default=None)
+    p1_parser.add_argument("--formula-head-ckpt", default=None)
+    p1_parser.add_argument("--index-dir", default=None)
+    p1_parser.add_argument("--mmp-bank", default=None)
+    p1_parser.add_argument("--device", default="cpu")
+    p1_parser.add_argument("--override", nargs="*", default=())
+
+    sh_parser = subparsers.add_parser(
+        "infer-shard",
+        help="Run Phase II isolated GPU shard (Engine C2 + Stage 2B + Stage 3 + Top-25).",
+    )
+    sh_parser.add_argument("--base-config", default="configs/base.yaml")
+    sh_parser.add_argument("--config", default=None)
+    sh_parser.add_argument("--shard-path", required=True)
+    sh_parser.add_argument("--out-parquet", required=True)
+    sh_parser.add_argument("--world-model-config", default=None)
+    sh_parser.add_argument("--world-model-ckpt", default=None)
+    sh_parser.add_argument("--diffusion-ckpt", default=None)
+    sh_parser.add_argument("--reranker-dir", default=None)
+    sh_parser.add_argument("--allocator-config", default=None)
+    sh_parser.add_argument("--bit-priors", default=None)
+    sh_parser.add_argument("--watchdog-seconds", type=float, default=None)
+    sh_parser.add_argument("--device", default=None)
+    sh_parser.add_argument("--override", nargs="*", default=())
+
+    mg_parser = subparsers.add_parser(
+        "infer-merge",
+        help="Run Phase III shard merge, fallback completeness, and submission validation.",
+    )
+    mg_parser.add_argument("--manifest", required=True)
+    mg_parser.add_argument("--shard-parquets", nargs="+", required=True)
+    mg_parser.add_argument("--out", required=True)
+    mg_parser.add_argument("--fallback-smiles", default="CCO")
+
+    kg_parser = subparsers.add_parser(
+        "infer-kaggle",
+        help="Run end-to-end Phase I/II/III memory-separated inference to submission.parquet.",
+    )
+    kg_parser.add_argument("--base-config", default="configs/base.yaml")
+    kg_parser.add_argument("--config", default="configs/inference/kaggle_dual_t4.yaml")
+    kg_parser.add_argument("--test-parquet", required=True)
+    kg_parser.add_argument("--out", required=True)
+    kg_parser.add_argument("--work-dir", default=None)
+    kg_parser.add_argument("--world-model-config", default=None)
+    kg_parser.add_argument("--world-model-ckpt", default=None)
+    kg_parser.add_argument("--formula-head-config", default=None)
+    kg_parser.add_argument("--formula-head-ckpt", default=None)
+    kg_parser.add_argument("--diffusion-ckpt", default=None)
+    kg_parser.add_argument("--reranker-dir", default=None)
+    kg_parser.add_argument("--allocator-config", default=None)
+    kg_parser.add_argument("--index-dir", default=None)
+    kg_parser.add_argument("--mmp-bank", default=None)
+    kg_parser.add_argument("--device", default="auto")
+    kg_parser.add_argument("--override", nargs="*", default=())
     return parser
 
 
@@ -510,6 +629,189 @@ def _run_train_diffusion_cli(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _merge_yaml_task_dict(
+    base_config: str,
+    task_config: str | None,
+    overrides: Sequence[str],
+    fallback_paths: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    base_p = Path(base_config)
+    merged: dict[str, Any]
+    if base_p.is_file():
+        merged = _read_yaml_mapping(base_config)
+    else:
+        merged = {
+            "paths": fallback_paths
+            or {"data_dir": "./data", "out_dir": "./out", "cache_dir": "./out/cache"}
+        }
+    if task_config is not None and Path(task_config).is_file():
+        merged = deep_merge_dicts(merged, _read_yaml_mapping(task_config))
+    if overrides:
+        merged = deep_merge_dicts(merged, parse_cli_overrides(overrides))
+    return dict(interpolate_env_vars(merged))
+
+
+def _optional_subconfigs(
+    base_config: str,
+    wm_config: str | None,
+    fh_config: str | None = None,
+) -> tuple[WorldModelConfig | None, FormulaHeadConfig | None]:
+    wm_cfg = None
+    if wm_config is not None and Path(wm_config).is_file():
+        wm_cfg = WorldModelTaskConfig.model_validate(
+            _merge_yaml_task_dict(base_config, wm_config, ())
+        ).model
+    fh_cfg = None
+    if fh_config is not None and Path(fh_config).is_file():
+        fh_cfg = FormulaHeadTaskConfig.model_validate(
+            _merge_yaml_task_dict(base_config, fh_config, ())
+        ).model
+    return wm_cfg, fh_cfg
+
+
+def _run_train_reranker_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _merge_yaml_task_dict(args.base_config, args.config, args.override)
+    cfg = MetaRerankerTaskConfig.model_validate(merged)
+    wm_cfg, fh_cfg = _optional_subconfigs(
+        args.base_config, args.world_model_config, args.formula_head_config
+    )
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+    return run_train_reranker(
+        data_dir=Path(args.data_dir),
+        out_dir=Path(args.out),
+        task_cfg=cfg,
+        bags_input=args.bags_input,
+        world_model_cfg=wm_cfg,
+        world_model_ckpt=args.world_model_ckpt,
+        formula_head_cfg=fh_cfg,
+        formula_head_ckpt=args.formula_head_ckpt,
+        diffusion_ckpt=args.diffusion_ckpt,
+        index_dir=args.index_dir,
+        mmp_bank_path=args.mmp_bank,
+        device_str=args.device,
+        max_bags=args.max_bags,
+    )
+
+
+def _run_evaluate_3tier_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _merge_yaml_task_dict(args.base_config, args.config, args.override)
+    cfg = MetaRerankerTaskConfig.model_validate(merged)
+    wm_cfg, fh_cfg = _optional_subconfigs(
+        args.base_config, args.world_model_config, args.formula_head_config
+    )
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+    return run_evaluate_3tier(
+        data_dir=Path(args.data_dir),
+        reranker_dir=Path(args.reranker_dir),
+        out_dir=Path(args.out),
+        task_cfg=cfg,
+        bags_input=args.bags_input,
+        splits=args.splits,
+        allow_lockbox=bool(args.allow_lockbox),
+        allocator_config_path=args.allocator_config,
+        world_model_cfg=wm_cfg,
+        world_model_ckpt=args.world_model_ckpt,
+        formula_head_cfg=fh_cfg,
+        formula_head_ckpt=args.formula_head_ckpt,
+        diffusion_ckpt=args.diffusion_ckpt,
+        index_dir=args.index_dir,
+        mmp_bank_path=args.mmp_bank,
+        device_str=args.device,
+        max_bags=args.max_bags,
+    )
+
+
+def _run_infer_phase1_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _merge_yaml_task_dict(args.base_config, args.config, args.override)
+    cfg = KaggleInferenceTaskConfig.model_validate(merged)
+    wm_cfg, fh_cfg = _optional_subconfigs(
+        args.base_config, args.world_model_config, args.formula_head_config
+    )
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+    return run_infer_phase1(
+        test_parquet=Path(args.test_parquet),
+        work_dir=Path(args.work_dir),
+        task_cfg=cfg,
+        world_model_ckpt=args.world_model_ckpt,
+        world_model_cfg=wm_cfg,
+        formula_head_ckpt=args.formula_head_ckpt,
+        formula_head_cfg=fh_cfg,
+        index_dir=args.index_dir,
+        mmp_bank_path=args.mmp_bank,
+        device_str=args.device,
+    )
+
+
+def _run_infer_shard_cli(args: argparse.Namespace) -> dict[str, Any]:
+    shard_p = Path(args.shard_path)
+    saved_task = shard_p.parent / "inference_task_config.json"
+    overrides = list(args.override)
+    if args.watchdog_seconds is not None:
+        overrides.append(f"inference.watchdog_max_seconds={float(args.watchdog_seconds)}")
+
+    if args.config is None and not overrides and saved_task.is_file():
+        cfg = KaggleInferenceTaskConfig.model_validate(
+            json.loads(saved_task.read_text(encoding="utf-8"))
+        )
+    else:
+        merged = _merge_yaml_task_dict(
+            args.base_config,
+            args.config,
+            overrides,
+            fallback_paths={
+                "data_dir": str(shard_p.parent),
+                "out_dir": str(Path(args.out_parquet).parent),
+                "cache_dir": str(shard_p.parent / "cache"),
+            },
+        )
+        cfg = KaggleInferenceTaskConfig.model_validate(merged)
+    wm_cfg, _ = _optional_subconfigs(args.base_config, args.world_model_config, None)
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+    return run_infer_shard(
+        shard_path=shard_p,
+        out_parquet=Path(args.out_parquet),
+        task_cfg=cfg,
+        world_model_ckpt=args.world_model_ckpt,
+        world_model_cfg=wm_cfg,
+        diffusion_ckpt=args.diffusion_ckpt,
+        reranker_dir=args.reranker_dir,
+        allocator_config_path=args.allocator_config,
+        bit_priors_path=args.bit_priors,
+        device_str=args.device,
+    )
+
+
+def _run_infer_kaggle_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _merge_yaml_task_dict(args.base_config, args.config, args.override)
+    cfg = KaggleInferenceTaskConfig.model_validate(merged)
+    wm_cfg, fh_cfg = _optional_subconfigs(
+        args.base_config, args.world_model_config, args.formula_head_config
+    )
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+    return run_infer_kaggle(
+        test_parquet=Path(args.test_parquet),
+        out_submission=Path(args.out),
+        work_dir=args.work_dir,
+        task_cfg=cfg,
+        config_path=args.config,
+        world_model_ckpt=args.world_model_ckpt,
+        world_model_cfg=wm_cfg,
+        formula_head_ckpt=args.formula_head_ckpt,
+        formula_head_cfg=fh_cfg,
+        diffusion_ckpt=args.diffusion_ckpt,
+        reranker_dir=args.reranker_dir,
+        allocator_config_path=args.allocator_config,
+        index_dir=args.index_dir,
+        mmp_bank_path=args.mmp_bank,
+        device_str=args.device,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI entrypoint and return POSIX exit status."""
     parser = build_parser()
@@ -536,6 +838,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "train-diffusion":
         report = _run_train_diffusion_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "train-reranker":
+        report = _run_train_reranker_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "evaluate-3tier":
+        report = _run_evaluate_3tier_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "infer-phase1":
+        report = _run_infer_phase1_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "infer-shard":
+        report = _run_infer_shard_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "infer-merge":
+        report = run_infer_merge(
+            manifest_path=args.manifest,
+            shard_parquets=args.shard_parquets,
+            out_submission=args.out,
+            fallback_smiles=args.fallback_smiles,
+        )
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "infer-kaggle":
+        report = _run_infer_kaggle_cli(args)
         print(json.dumps(report, indent=2))
         return 0
     parser.error(f"Unknown command: {args.command}")
