@@ -153,10 +153,7 @@ def _compute_bio_priors(
 
 
 def _has_allowed_elements_only(mol: Chem.Mol) -> bool:
-    for atom in mol.GetAtoms():
-        if atom.GetSymbol() not in ALLOWED_ORGANIC_ELEMENTS:
-            return False
-    return True
+    return all(atom.GetSymbol() in ALLOWED_ORGANIC_ELEMENTS for atom in mol.GetAtoms())
 
 
 def _pack_biocore_key(exact_mass: float, formula: str, ik14: str) -> bytes:
@@ -296,7 +293,11 @@ def _standardize_and_dedup_df(
         )
         kept_z_indices.append(r_i)
 
-    kept_z = np.asarray(z_graphs[kept_z_indices], dtype=np.float32) if z_graphs is not None else None
+    kept_z = (
+        np.asarray(z_graphs[kept_z_indices], dtype=np.float32)
+        if z_graphs is not None
+        else None
+    )
     return kept_rows, kept_z
 
 
@@ -523,18 +524,17 @@ class BioCoreIndex:
         excl = set() if exclude_ik14s is None else set(exclude_ik14s)
 
         out: list[BioCoreRecord] = []
-        with self._env.begin(write=False) as txn:
-            with txn.cursor() as cur:
-                ok = cur.set_range(struct.pack(_KEY_MASS_FMT, bin_lo))
-                while ok:
-                    key_b = bytes(cur.key())
-                    key_bin = struct.unpack(_KEY_MASS_FMT, key_b[:4])[0]
-                    if key_bin > bin_hi:
-                        break
-                    rec = _unpack_biocore_entry(key_b, bytes(cur.value()), z_dim=self.z_dim)
-                    if rec.metric_ik14 not in excl and abs(rec.exact_mass - neutral_mass) <= tol_da:
-                        out.append(rec)
-                    ok = cur.next()
+        with self._env.begin(write=False) as txn, txn.cursor() as cur:
+            ok = cur.set_range(struct.pack(_KEY_MASS_FMT, bin_lo))
+            while ok:
+                key_b = bytes(cur.key())
+                key_bin = struct.unpack(_KEY_MASS_FMT, key_b[:4])[0]
+                if key_bin > bin_hi:
+                    break
+                rec = _unpack_biocore_entry(key_b, bytes(cur.value()), z_dim=self.z_dim)
+                if rec.metric_ik14 not in excl and abs(rec.exact_mass - neutral_mass) <= tol_da:
+                    out.append(rec)
+                ok = cur.next()
         return out
 
     def query_formulas(
@@ -546,23 +546,22 @@ class BioCoreIndex:
         excl = set() if exclude_ik14s is None else set(exclude_ik14s)
         seen_ik: set[str] = set()
         out: list[BioCoreRecord] = []
-        with self._env.begin(write=False) as txn:
-            with txn.cursor() as cur:
-                for raw_f, mass_val in formulas_with_mass:
-                    b_center = max(0, int(round(float(mass_val) * 100.0)))
-                    f_bytes = raw_f.strip().encode("ascii")
-                    for b_v in range(max(0, b_center - 1), b_center + 2):
-                        prefix = struct.pack(_KEY_MASS_FMT, b_v) + b"|" + f_bytes + b"|"
-                        ok = cur.set_range(prefix)
-                        while ok:
-                            key_b = bytes(cur.key())
-                            if not key_b.startswith(prefix):
-                                break
-                            rec = _unpack_biocore_entry(key_b, bytes(cur.value()), z_dim=self.z_dim)
-                            if rec.metric_ik14 not in excl and rec.metric_ik14 not in seen_ik:
-                                seen_ik.add(rec.metric_ik14)
-                                out.append(rec)
-                            ok = cur.next()
+        with self._env.begin(write=False) as txn, txn.cursor() as cur:
+            for raw_f, mass_val in formulas_with_mass:
+                b_center = max(0, int(round(float(mass_val) * 100.0)))
+                f_bytes = raw_f.strip().encode("ascii")
+                for b_v in range(max(0, b_center - 1), b_center + 2):
+                    prefix = struct.pack(_KEY_MASS_FMT, b_v) + b"|" + f_bytes + b"|"
+                    ok = cur.set_range(prefix)
+                    while ok:
+                        key_b = bytes(cur.key())
+                        if not key_b.startswith(prefix):
+                            break
+                        rec = _unpack_biocore_entry(key_b, bytes(cur.value()), z_dim=self.z_dim)
+                        if rec.metric_ik14 not in excl and rec.metric_ik14 not in seen_ik:
+                            seen_ik.add(rec.metric_ik14)
+                            out.append(rec)
+                        ok = cur.next()
         return out
 
     def search_analogs(

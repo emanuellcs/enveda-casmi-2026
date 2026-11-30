@@ -16,7 +16,6 @@ import pandas as pd
 from specworld.chemistry.adducts import (
     canonicalize_adduct_name,
     compatible_cross_adducts,
-    get_adduct_id,
     get_adduct_spec,
     precursor_mz_to_neutral_mass,
 )
@@ -305,8 +304,8 @@ class SpectralLibraryStore:
         has_clean_cols = (
             "clean_target_mzs" in ref_df.columns and "clean_target_probs" in ref_df.columns
         )
-        raw_mzs_col = ref_df["ms2_mzs"].tolist()
-        raw_ints_col = ref_df["ms2_normalized_intensities"].tolist()
+        raw_mzs_col = [] if has_clean_cols else ref_df["ms2_mzs"].tolist()
+        raw_ints_col = [] if has_clean_cols else ref_df["ms2_normalized_intensities"].tolist()
         clean_mzs_col = ref_df["clean_target_mzs"].tolist() if has_clean_cols else []
         clean_probs_col = ref_df["clean_target_probs"].tolist() if has_clean_cols else []
 

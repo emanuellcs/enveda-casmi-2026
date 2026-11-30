@@ -1,26 +1,16 @@
 """Spectral curation, 3-tier + Lockbox splits, bag/hard-negative samplers, and datasets."""
 
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
 from specworld.data.bags import (
     MAX_BAG_SIZE,
     MoleculeBagSpec,
     apply_bag_ppm_shift_augmentation,
     compute_inverse_sqrt_adduct_weights,
     sample_bag_indices,
-)
-from specworld.data.datasets import (
-    AUX_ELEMENTS,
-    AUX_TARGET_DIM,
-    MoleculeCacheLMDB,
-    MoleculeRecord,
-    SpectrumBagDataset,
-    collate_molecule_bags,
-    compute_aux_targets_32,
-    compute_molecule_record,
-)
-from specworld.data.hard_negatives import (
-    BioCoreIsomerQueue,
-    MassBucketBatchSampler,
-    hash_ik14_int64,
 )
 from specworld.data.preprocess import (
     ProcessedSpectrum,
@@ -69,6 +59,50 @@ from specworld.data.splits import (
     compute_generic_murcko_scaffold,
     verify_split_isolation,
 )
+
+if TYPE_CHECKING:
+    from specworld.data.datasets import (
+        AUX_ELEMENTS,
+        AUX_TARGET_DIM,
+        MoleculeCacheLMDB,
+        MoleculeRecord,
+        SpectrumBagDataset,
+        collate_molecule_bags,
+        compute_aux_targets_32,
+        compute_molecule_record,
+    )
+    from specworld.data.hard_negatives import (
+        BioCoreIsomerQueue,
+        MassBucketBatchSampler,
+        hash_ik14_int64,
+    )
+
+_LAZY_TORCH_EXPORTS: dict[str, str] = {
+    "AUX_ELEMENTS": "specworld.data.datasets",
+    "AUX_TARGET_DIM": "specworld.data.datasets",
+    "MoleculeCacheLMDB": "specworld.data.datasets",
+    "MoleculeRecord": "specworld.data.datasets",
+    "SpectrumBagDataset": "specworld.data.datasets",
+    "collate_molecule_bags": "specworld.data.datasets",
+    "compute_aux_targets_32": "specworld.data.datasets",
+    "compute_molecule_record": "specworld.data.datasets",
+    "BioCoreIsomerQueue": "specworld.data.hard_negatives",
+    "MassBucketBatchSampler": "specworld.data.hard_negatives",
+    "hash_ik14_int64": "specworld.data.hard_negatives",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load Torch-dependent dataset and sampler symbols only on explicit access."""
+    module_name = _LAZY_TORCH_EXPORTS.get(name)
+    if module_name is not None:
+        mod = importlib.import_module(module_name)
+        return getattr(mod, name)
+    raise AttributeError(f"module 'specworld.data' has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)
 
 __all__ = [
     "AUX_ELEMENTS",
