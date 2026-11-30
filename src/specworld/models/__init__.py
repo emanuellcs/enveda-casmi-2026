@@ -51,6 +51,15 @@ from specworld.models.peak_encoder import (
     PeakEncoder,
     PeakEncoderOutput,
 )
+from specworld.models.safe_diffusion import (
+    SafeAutoregressiveDecoder,
+    SafeDiffusionConfig,
+    SafeDiffusionDecoder,
+    SafeDiffusionSampler,
+    SafeDiffusionTaskConfig,
+    SafeDiffusionTrainConfig,
+    build_formula_cond_tensor,
+)
 from specworld.models.set_fusion import InterSpectrumSetFusion, SetFusionOutput
 from specworld.models.world_model import UnifiedWorldModel, WorldModelLossOutput, infer_spec_to_mol
 
@@ -78,6 +87,12 @@ __all__ = [
     "PeakEncoder",
     "PeakEncoderOutput",
     "RMSNorm",
+    "SafeAutoregressiveDecoder",
+    "SafeDiffusionConfig",
+    "SafeDiffusionDecoder",
+    "SafeDiffusionSampler",
+    "SafeDiffusionTaskConfig",
+    "SafeDiffusionTrainConfig",
     "SetFusionOutput",
     "Stage1SpectrumInput",
     "SubformulaForwardSimulator",
@@ -89,6 +104,7 @@ __all__ = [
     "WorldModelLossWeights",
     "WorldModelTaskConfig",
     "WorldModelTrainConfig",
+    "build_formula_cond_tensor",
     "build_stage1_formula_candidates",
     "collate_formula_examples",
     "compute_batched_ion_grid",

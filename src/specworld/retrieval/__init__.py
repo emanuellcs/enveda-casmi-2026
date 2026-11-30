@@ -1,5 +1,14 @@
-"""CPU/MMAP retrieval engines (Engine A, Engine B, and Stage 2A prefiltering)."""
+"""CPU/MMAP retrieval engines (Engine A, Engine B, Engine C, and Stage 2A prefiltering)."""
 
+from specworld.retrieval.analog_generator import (
+    AnalogEditsConfig,
+    AnalogEditsTaskConfig,
+    EngineCCandidate,
+    EngineCGenerator,
+    SafeCandidateSampler,
+    SafeSampledCandidate,
+    build_analog_cfg_from_dict,
+)
 from specworld.retrieval.spectral_library import (
     AnalogSeed,
     EngineACandidate,
@@ -27,16 +36,23 @@ from specworld.retrieval.structure_index import (
 
 __all__ = [
     "ALLOWED_ORGANIC_ELEMENTS",
+    "AnalogEditsConfig",
+    "AnalogEditsTaskConfig",
     "AnalogSeed",
     "BioCoreIndex",
     "BioCoreRecord",
     "EngineACandidate",
     "EngineBCandidate",
     "EngineBStructureIndex",
+    "EngineCCandidate",
+    "EngineCGenerator",
     "PubChemShardStore",
     "PubChemTailRecord",
     "QuerySpectrum",
+    "SafeCandidateSampler",
+    "SafeSampledCandidate",
     "SpectralLibraryStore",
+    "build_analog_cfg_from_dict",
     "dequantize_z_graph_dot",
     "formula_to_shard_id",
     "load_purged_formula_table",

@@ -24,8 +24,10 @@ from specworld.config import (
 from specworld.data.schema import PrepareDataTaskConfig
 from specworld.models.formula_head import FormulaHeadTaskConfig
 from specworld.models.layers import WorldModelTaskConfig
+from specworld.models.safe_diffusion import SafeDiffusionTaskConfig
 from specworld.pipelines.build_indexes import IndexBuildTaskConfig, run_build_indexes
 from specworld.pipelines.prepare_data import run_prepare_data
+from specworld.pipelines.train_diffusion import run_train_diffusion
 from specworld.pipelines.train_formula_head import run_train_formula_head
 from specworld.pipelines.train_world_model import run_train_world_model
 
@@ -254,6 +256,73 @@ def build_parser() -> argparse.ArgumentParser:
         default=(),
         help="Optional dotted key=value overrides for IndexBuildTaskConfig.",
     )
+
+    train_diff_parser = subparsers.add_parser(
+        "train-diffusion",
+        help="Pretrain or spectrum-align the SAFE Masked Discrete Diffusion / AR decoder.",
+    )
+    train_diff_parser.add_argument(
+        "--base-config",
+        default="configs/base.yaml",
+        help="Path to base YAML configuration.",
+    )
+    train_diff_parser.add_argument(
+        "--config",
+        default="configs/models/safe_diffusion_pretrain.yaml",
+        help="Path to SAFE diffusion YAML configuration.",
+    )
+    train_diff_parser.add_argument(
+        "--structures-input",
+        default=None,
+        help="Optional Parquet table of purified structures for SAFE pretraining.",
+    )
+    train_diff_parser.add_argument(
+        "--world-model-config",
+        default="configs/models/world_model_stage_a.yaml",
+        help="Path to frozen WorldModel YAML configuration used in stage align.",
+    )
+    train_diff_parser.add_argument(
+        "--world-model-ckpt",
+        default=None,
+        help="Optional frozen WorldModel checkpoint for SAFE alignment.",
+    )
+    train_diff_parser.add_argument(
+        "--world-model-override",
+        nargs="*",
+        default=(),
+        help="Optional dotted key=value overrides for frozen WorldModel config.",
+    )
+    train_diff_parser.add_argument(
+        "--data-dir",
+        required=True,
+        help="Directory containing curated_spectra.parquet and molecules.parquet.",
+    )
+    train_diff_parser.add_argument(
+        "--out",
+        required=True,
+        help="Output checkpoint and summary directory.",
+    )
+    train_diff_parser.add_argument(
+        "--resume",
+        default="auto",
+        help="Resume policy ('auto', 'none', or explicit checkpoint path).",
+    )
+    train_diff_parser.add_argument(
+        "--init-ckpt",
+        default=None,
+        help="Optional warm-start SAFE diffusion checkpoint (e.g. pretrain -> align).",
+    )
+    train_diff_parser.add_argument(
+        "--device",
+        default=None,
+        help="Optional torch device override (e.g. 'cpu' or 'cuda:0').",
+    )
+    train_diff_parser.add_argument(
+        "--override",
+        nargs="*",
+        default=(),
+        help="Optional dotted key=value overrides for SafeDiffusionTaskConfig.",
+    )
     return parser
 
 
@@ -406,6 +475,41 @@ def _run_build_indexes_cli(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _run_train_diffusion_cli(args: argparse.Namespace) -> dict[str, Any]:
+    merged = _read_yaml_mapping(args.base_config)
+    if args.config:
+        merged = deep_merge_dicts(merged, _read_yaml_mapping(args.config))
+    if args.override:
+        merged = deep_merge_dicts(merged, parse_cli_overrides(args.override))
+    cfg = SafeDiffusionTaskConfig.model_validate(interpolate_env_vars(merged))
+
+    wm_cfg = None
+    if args.world_model_ckpt is not None or cfg.train.stage == "align":
+        wm_merged = _read_yaml_mapping(args.base_config)
+        if args.world_model_config:
+            wm_merged = deep_merge_dicts(wm_merged, _read_yaml_mapping(args.world_model_config))
+        if args.world_model_override:
+            wm_merged = deep_merge_dicts(
+                wm_merged, parse_cli_overrides(args.world_model_override)
+            )
+        wm_cfg = WorldModelTaskConfig.model_validate(interpolate_env_vars(wm_merged)).model
+
+    seed_everything(cfg.repro.seed, deterministic=cfg.repro.deterministic)
+    assert_rdkit_version(cfg.runtime.expected_rdkit_version)
+
+    return run_train_diffusion(
+        data_dir=Path(args.data_dir),
+        out_dir=Path(args.out),
+        task_cfg=cfg,
+        structures_input=args.structures_input,
+        world_model_cfg=wm_cfg,
+        world_model_ckpt=args.world_model_ckpt,
+        resume=str(args.resume),
+        init_ckpt=args.init_ckpt,
+        device_str=args.device,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI entrypoint and return POSIX exit status."""
     parser = build_parser()
@@ -428,6 +532,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "build-indexes":
         report = _run_build_indexes_cli(args)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.command == "train-diffusion":
+        report = _run_train_diffusion_cli(args)
         print(json.dumps(report, indent=2))
         return 0
     parser.error(f"Unknown command: {args.command}")

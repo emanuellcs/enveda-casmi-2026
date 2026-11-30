@@ -1,0 +1,22 @@
+analog_edits:
+  use_enzymatic_smarts: true
+  mmp_bank_path: null
+  max_mmp_rules: 2500
+  min_mmp_support: 2
+  max_rgroup_heavy: 12
+  max_seed_analogs: 30
+  max_target_formulas: 3
+  enable_regioisomer_shifts: true
+  enable_two_step_beam: true
+  beam_width: 24
+  max_step1_per_seed: 16
+  max_c1_candidates: 60
+  max_c2_candidates: 40
+  c2_samples_per_formula: 32
+  c2_scaffold_anchor_ratio: 0.5
+  max_sa_score: 7.5
+  max_ppm_error: 15.0
+  reject_anti_bredt: true
+  fp_temp: 1.0
+  fp_clamp_eps: 0.01
+  block_weights: [1.0, 1.0, 1.0, 1.0]
