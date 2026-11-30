@@ -285,7 +285,9 @@ class _SafeBaseTransformer(nn.Module):
         """Compute vocabulary logits [B, L, vocab_size] invariant to padded slots."""
         bsz, seq_len = token_ids.shape
         if seq_len > self.cfg.max_seq_len:
-            raise ValueError(f"Sequence length {seq_len} exceeds max_seq_len={self.cfg.max_seq_len}")
+            raise ValueError(
+                f"Sequence length {seq_len} exceeds max_seq_len={self.cfg.max_seq_len}"
+            )
 
         v_mask = valid_mask.bool()
         safe_ids = torch.where(
@@ -728,7 +730,7 @@ class SafeAutoregressiveDecoder(_SafeBaseTransformer):
 
 
 class SafeDiffusionSampler:
-    """Adapter wrapping SafeDiffusionDecoder or SafeAutoregressiveDecoder as SafeCandidateSampler."""
+    """Adapter wrapping SafeDiffusionDecoder / AR decoder as SafeCandidateSampler."""
 
     def __init__(
         self,

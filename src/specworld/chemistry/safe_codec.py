@@ -11,7 +11,6 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import BRICS
 
-from specworld.chemistry.analog_transforms import mol_formula_counts
 from specworld.chemistry.canonicalize import CanonicalStructure, canonicalize_mol_2d
 from specworld.chemistry.formula import compute_rdbe, parse_formula
 from specworld.chemistry.subformula_basis import HEAVY_ELEMENTS, NUM_HEAVY_ELEMENTS
@@ -468,6 +467,7 @@ def compute_budget_allowed_mask(
     remaining_budget: np.ndarray,
     remaining_masks: int,
     allow_eos: bool = True,
+    allow_pad: bool = True,
 ) -> np.ndarray:
     """Compute valid 128-token boolean mask enforcing deadlock-free budget Rules (i)-(iv)."""
     allow = np.ones((SAFE_VOCAB_SIZE,), dtype=bool)
@@ -490,6 +490,8 @@ def compute_budget_allowed_mask(
         allow[TOKEN_IS_ATOM] = False
         if not allow_eos:
             allow[EOS_TOKEN_ID] = False
+        if not allow_pad:
+            allow[PAD_TOKEN_ID] = False
     else:
         # Rule (iv): forbid <PAD> and <EOS> until every required heavy atom is committed.
         allow[PAD_TOKEN_ID] = False
@@ -561,16 +563,41 @@ def sequential_budget_commit_step(
 
     for _ in range(steps):
         m_rem = len(open_pos)
-        allow = compute_budget_allowed_mask(rem, remaining_masks=m_rem)
+        id_list = out_ids.tolist()
+        rightmost_content = max(
+            (
+                idx_t
+                for idx_t, tid in enumerate(id_list)
+                if tid not in (PAD_TOKEN_ID, EOS_TOKEN_ID, MASK_TOKEN_ID)
+            ),
+            default=0,
+        )
+        leftmost_term = min(
+            (idx_t for idx_t, tid in enumerate(id_list) if tid in (PAD_TOKEN_ID, EOS_TOKEN_ID)),
+            default=len(id_list),
+        )
 
         best_list_idx = 0
         best_margin = -1.0e9
         best_tok = PAD_TOKEN_ID
+        best_allow = compute_budget_allowed_mask(rem, remaining_masks=m_rem)
         for i_pos, seq_pos in enumerate(open_pos):
-            # Greedy confidence scoring under identical constrained mask before stochastic pick.
-            masked = np.where(allow, logits_seq[seq_pos].astype(np.float64), -1.0e9)
+            if seq_pos > leftmost_term and int(rem.sum()) == 0:
+                allow_pos = np.zeros((SAFE_VOCAB_SIZE,), dtype=bool)
+                allow_pos[PAD_TOKEN_ID] = True
+                allow_pos[EOS_TOKEN_ID] = True
+            else:
+                can_term = seq_pos > rightmost_content
+                allow_pos = compute_budget_allowed_mask(
+                    rem,
+                    remaining_masks=m_rem,
+                    allow_eos=can_term,
+                    allow_pad=can_term,
+                )
+
+            masked = np.where(allow_pos, logits_seq[seq_pos].astype(np.float64), -1.0e9)
             scaled = masked - float(np.max(masked))
-            exp_v = np.where(allow, np.exp(scaled), 0.0)
+            exp_v = np.where(allow_pos, np.exp(scaled), 0.0)
             probs = exp_v / max(float(np.sum(exp_v)), 1.0e-12)
             top2 = np.partition(probs, -2)[-2:] if probs.size >= 2 else probs
             margin = float(top2[-1] - top2[-2]) if probs.size >= 2 else float(probs[0])
@@ -578,12 +605,13 @@ def sequential_budget_commit_step(
                 best_margin = margin
                 best_list_idx = i_pos
                 best_tok = int(np.argmax(probs))
+                best_allow = allow_pos
 
         commit_pos = open_pos.pop(best_list_idx)
         if temperature > 1.0e-5:
             _m, sampled_tok = _masked_confidence_and_sample(
                 logits_seq[commit_pos],
-                allow,
+                best_allow,
                 rng=gen,
                 temperature=temperature,
                 top_k=top_k,
@@ -609,7 +637,7 @@ def sequential_budget_commit_sample_from_logits(
     temperature: float = 1.0,
     top_k: int = 0,
 ) -> list[int]:
-    """Run full iterative denoising schedule guaranteeing 100% heavy-atom exactness & 0 deadlocks."""
+    """Run iterative denoising schedule guaranteeing 100% heavy-atom exactness & 0 deadlocks."""
     gen = np.random.default_rng() if rng is None else rng
     target = np.asarray(target_heavy_vec, dtype=np.int64)
     total_target = int(target.sum())

@@ -374,7 +374,9 @@ class EngineCGenerator:
                     rule_trace=("safe_diffusion",),
                 )
             )
-        cands.sort(key=lambda c: (-(c.fp_llr_blk - 0.1 * c.c2_nll), abs(c.ppm_error), c.metric_ik14))
+        cands.sort(
+            key=lambda c: (-(c.fp_llr_blk - 0.1 * c.c2_nll), abs(c.ppm_error), c.metric_ik14)
+        )
         return cands[: max(self.cfg.max_c2_candidates, 1)]
 
     def generate_candidates(

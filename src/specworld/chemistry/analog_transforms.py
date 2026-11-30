@@ -8,7 +8,6 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from rdkit import Chem
 from rdkit.Chem import rdChemReactions, rdMolDescriptors
@@ -257,7 +256,7 @@ ENZYMATIC_TRANSFORMS: tuple[TransformRule, ...] = (
     TransformRule("arom_c_methylation", "[cH1:1]>>[c:1][CH3]", _d(C=1, H=2)),
     TransformRule("o_demethylation", "[OX2:1]-[CH3]>>[O:1]", _d(C=-1, H=-2)),
     TransformRule("n_demethylation", "[NX3:1]-[CH3]>>[N:1]", _d(C=-1, H=-2)),
-    TransformRule("indole_n_demethylation", "[n:1]-[CH3]>>[n:1]", _d(C=-1, H=-2)),
+    TransformRule("indole_n_demethylation", "[n:1]-[CH3]>>[nH1:1]", _d(C=-1, H=-2)),
     TransformRule("arom_c_demethylation", "[c:1]-[CH3]>>[c:1]", _d(C=-1, H=-2)),
     # -2H / +2H alcohol-carbonyl and desaturation-hydrogenation
     TransformRule(

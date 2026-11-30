@@ -35,6 +35,7 @@ from specworld.chemistry.safe_codec import (
 from specworld.chemistry.subformula_basis import NUM_HEAVY_ELEMENTS
 from specworld.config import PathsConfig, seed_everything
 from specworld.data.datasets import SpectrumBagDataset, collate_molecule_bags
+from specworld.data.schema import CurationConfig
 from specworld.data.splits import (
     LOCKBOX_NP_SPLIT,
     LOCKBOX_TIMSTOF_SPLIT,
@@ -213,7 +214,9 @@ def _collate_safe_batch(
 
         fp_vec = np.asarray(it["fp_probs"], dtype=np.float32).copy()
         if is_training and fp_noise_std > 0.0:
-            noise = rng.normal(0.0, fp_noise_std, size=fp_vec.shape).astype(np.float32)
+            noise = np.asarray(
+                rng.normal(0.0, fp_noise_std, size=fp_vec.shape), dtype=np.float32
+            )
             fp_vec = np.clip(fp_vec + noise, 0.01, 0.99)
         if is_training and fp_dropout_p > 0.0 and float(rng.random()) < float(fp_dropout_p):
             has_fp[i] = False
@@ -499,8 +502,40 @@ def run_train_diffusion(
         )
         world_model = _load_frozen_world_model(wm_cfg, eff_wm_ckpt, device)
 
+        if "in_world_model_train" in spectra_df.columns:
+            train_df = spectra_df[spectra_df["in_world_model_train"].astype(bool)].reset_index(
+                drop=True
+            )
+        elif "split" in spectra_df.columns:
+            train_df = spectra_df[spectra_df["split"].astype(str) == TRAIN_SPLIT].reset_index(
+                drop=True
+            )
+        else:
+            train_df = spectra_df
+
+        if "eval_role" in spectra_df.columns:
+            val_df = spectra_df[
+                spectra_df["eval_role"].astype(str) == "val_class2_3_query"
+            ].reset_index(drop=True)
+        elif "split" in spectra_df.columns:
+            val_df = spectra_df[
+                spectra_df["split"].astype(str) == VAL_CLASS2_3_SPLIT
+            ].reset_index(drop=True)
+        else:
+            val_df = spectra_df.iloc[0:0]
+
+        curation_cfg = CurationConfig()
         train_ds = SpectrumBagDataset(
-            spectra_df, split=TRAIN_SPLIT, s_max=t_cfg.s_max, is_training=False
+            spectra_df=train_df,
+            curation_cfg=curation_cfg,
+            is_training=False,
+            s_max=t_cfg.s_max,
+            single_spectrum_dropout_p=0.0,
+            inst_dropout_p=0.0,
+            base_peak_dropout_p=0.0,
+            max_bag_shift_ppm=0.0,
+            include_molecules=False,
+            seed=cfg.repro.seed,
         )
         if len(train_ds) == 0:
             raise ValueError("Zero train spectrum bags available for SAFE alignment")
@@ -522,10 +557,23 @@ def run_train_diffusion(
             limit=t_cfg.max_train_molecules,
         )
 
-        val_ds = SpectrumBagDataset(
-            spectra_df, split=VAL_CLASS2_3_SPLIT, s_max=t_cfg.s_max, is_training=False
+        val_ds = (
+            SpectrumBagDataset(
+                spectra_df=val_df,
+                curation_cfg=curation_cfg,
+                is_training=False,
+                s_max=t_cfg.s_max,
+                single_spectrum_dropout_p=0.0,
+                inst_dropout_p=0.0,
+                base_peak_dropout_p=0.0,
+                max_bag_shift_ppm=0.0,
+                include_molecules=False,
+                seed=cfg.repro.seed,
+            )
+            if not val_df.empty
+            else None
         )
-        if len(val_ds) > 0:
+        if val_ds is not None and len(val_ds) > 0:
             z_va, fp_va = _extract_world_model_mol_conds(
                 world_model, val_ds, device=device, batch_size=t_cfg.batch_size, s_max=t_cfg.s_max
             )
