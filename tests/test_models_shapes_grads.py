@@ -13,8 +13,17 @@ import pytest
 import torch
 from conftest import CONFIGS_DIR
 
-from specworld.chemistry.adducts import TEST_ADDUCT_SPECS
+from specworld.chemistry.adducts import TEST_ADDUCT_SPECS, neutral_mass_to_precursor_mz
 from specworld.chemistry.canonicalize import canonicalize_mol_2d
+from specworld.chemistry.fingerprints import FP_TOTAL_BITS, compute_fingerprint_4096_from_mol
+from specworld.chemistry.safe_codec import (
+    DELTA_TABLE,
+    MASK_TOKEN_ID,
+    PAD_TOKEN_ID,
+    SAFE_VOCAB_SIZE,
+    formula_to_heavy_vec,
+    tokenize_safe,
+)
 from specworld.chemistry.spectral_metrics import spectral_entropy_similarity_vectors
 from specworld.chemistry.subformula_basis import (
     NUM_DELTA_H,
@@ -34,10 +43,16 @@ from specworld.models import (
     FormulaCrossAttentionHead,
     FormulaHeadConfig,
     FormulaHeadTaskConfig,
+    SafeAutoregressiveDecoder,
+    SafeDiffusionConfig,
+    SafeDiffusionDecoder,
+    SafeDiffusionSampler,
+    SafeDiffusionTaskConfig,
     Stage1SpectrumInput,
     UnifiedWorldModel,
     WorldModelConfig,
     WorldModelTaskConfig,
+    build_formula_cond_tensor,
     build_stage1_formula_candidates,
     compute_batched_ion_grid,
     compute_formula_listwise_loss,
@@ -49,7 +64,9 @@ from specworld.models import (
 )
 from specworld.pipelines import cli
 from specworld.pipelines.prepare_data import run_prepare_data
+from specworld.pipelines.train_diffusion import purge_diffusion_structures
 from specworld.pipelines.train_world_model import run_train_world_model
+from specworld.retrieval import AnalogEditsConfig, EngineCGenerator
 
 CHRYSIN_SMILES = "O=c1cc(-c2ccccc2)oc2cc(O)cc(O)c12"
 PALMITIC_ACID_SMILES = "CCCCCCCCCCCCCCCC(=O)O"
@@ -1034,4 +1051,378 @@ def test_formula_head_trainer_frozen_zmol_and_cli(tmp_path: Path) -> None:
     assert summary["val_fluorinated_count"] >= 1
     assert summary["val_enum_recall"] > 0.0
     assert 0.1 <= summary["temperature"] <= 10.0
+
+
+def test_safe_diffusion_param_budget_16p2m() -> None:
+    """Verify default 6L SAFE DiT architecture matches the ~16.2M parameter budget."""
+    cfg = load_config(
+        task_config_path=CONFIGS_DIR / "models" / "safe_diffusion_pretrain.yaml",
+        base_config_path=CONFIGS_DIR / "base.yaml",
+        config_cls=SafeDiffusionTaskConfig,
+    )
+    model = SafeDiffusionDecoder(cfg.model)
+    n_params = sum(p.numel() for p in model.parameters())
+    assert 15_500_000 <= n_params <= 17_000_000, f"Unexpected SAFE DiT params: {n_params:,}"
+
+
+def test_safe_diffusion_and_ar_shapes_grads_pad_poisoning_and_sampling() -> None:
+    """Check pad poisoning, finite non-zero grads, and exact heavy-atom sampling for DiT & AR."""
+    small_cfg = SafeDiffusionConfig(
+        max_seq_len=64,
+        d_model=48,
+        n_heads=4,
+        n_layers=2,
+        d_ff=96,
+        adaln_rank=24,
+        d_mol=32,
+        fp_bits=FP_TOTAL_BITS,
+        dropout=0.0,
+    )
+    torch.manual_seed(7)
+
+    ids_1 = tokenize_safe("c1ccc(O)cc1", add_bos_eos=True)
+    ids_2 = tokenize_safe("CC(=O)Oc1ccccc1", add_bos_eos=True)
+    max_l = max(len(ids_1), len(ids_2)) + 4
+    tok_clean = torch.full((2, max_l), PAD_TOKEN_ID, dtype=torch.long)
+    val_mask = torch.zeros((2, max_l), dtype=torch.bool)
+    scaf_clean = torch.zeros((2, max_l), dtype=torch.bool)
+    for idx_r, seq in enumerate((ids_1, ids_2)):
+        tok_clean[idx_r, : len(seq)] = torch.tensor(seq, dtype=torch.long)
+        val_mask[idx_r, : len(seq)] = True
+        scaf_clean[idx_r, 1:4] = True
+
+    tok_poison = tok_clean.clone()
+    scaf_poison = scaf_clean.clone()
+    tok_poison[~val_mask] = 999
+    scaf_poison[~val_mask] = True
+
+    c_1 = canonicalize_mol_2d("c1ccc(O)cc1")
+    c_2 = canonicalize_mol_2d("CC(=O)Oc1ccccc1")
+    assert c_1 and c_2
+    hv_1, hc_1, r_1 = formula_to_heavy_vec("C6H6O")
+    hv_2, hc_2, r_2 = formula_to_heavy_vec("C8H8O2")
+    f_cond = build_formula_cond_tensor(
+        heavy_vecs=np.stack([hv_1, hv_2], axis=0),
+        h_counts=np.array([hc_1, hc_2], dtype=np.float32),
+        rdbes=np.array([r_1, r_2], dtype=np.float32),
+    )
+    fp_probs = torch.stack(
+        [
+            torch.from_numpy(compute_fingerprint_4096_from_mol(c_1.mol).astype(np.float32)),
+            torch.from_numpy(compute_fingerprint_4096_from_mol(c_2.mol).astype(np.float32)),
+        ],
+        dim=0,
+    )
+    z_mol = torch.full((2, small_cfg.d_mol), float("nan"))
+    has_fp = torch.tensor([True, True], dtype=torch.bool)
+    has_z = torch.tensor([False, False], dtype=torch.bool)
+    t_vec = torch.tensor([0.5, 0.25], dtype=torch.float32)
+
+    for model_cls in (SafeDiffusionDecoder, SafeAutoregressiveDecoder):
+        model: SafeDiffusionDecoder | SafeAutoregressiveDecoder = model_cls(small_cfg)
+        model.eval()
+        logits_c = model(
+            tok_clean,
+            val_mask,
+            t_vec,
+            f_cond,
+            fp_probs=fp_probs,
+            z_mol=z_mol,
+            scaffold_mask=scaf_clean,
+            has_fp=has_fp,
+            has_z_mol=has_z,
+        )
+        logits_p = model(
+            tok_poison,
+            val_mask,
+            t_vec,
+            f_cond,
+            fp_probs=fp_probs,
+            z_mol=z_mol,
+            scaffold_mask=scaf_poison,
+            has_fp=has_fp,
+            has_z_mol=has_z,
+        )
+        assert torch.all(torch.isfinite(logits_p))
+        assert torch.allclose(logits_c, logits_p, atol=1.0e-5)
+
+        model.train()
+        z_clean = torch.randn((2, small_cfg.d_mol), dtype=torch.float32)
+        has_z_true = torch.tensor([True, True], dtype=torch.bool)
+        loss, metrics = model.compute_loss(
+            tok_clean,
+            val_mask,
+            f_cond,
+            fp_probs=fp_probs,
+            z_mol=z_clean,
+            scaffold_mask=scaf_clean,
+            has_fp=has_fp,
+            has_z_mol=has_z_true,
+        )
+        assert torch.isfinite(loss)
+        assert bool(metrics)
+        loss.backward()
+        for name, param in model.named_parameters():
+            if not param.requires_grad:
+                continue
+            assert param.grad is not None, f"Missing gradient on {name}"
+            assert torch.all(torch.isfinite(param.grad)), f"Non-finite grad on {name}"
+
+        sampled = model.sample_with_budget_commit(
+            target_heavy_vec=hv_1,
+            h_count=hc_1,
+            rdbe=r_1,
+            fp_probs=fp_probs[0].numpy(),
+            z_mol=z_clean[0].numpy(),
+            scaffold_safe_blocks=["c1ccccc1"],
+            num_samples=2,
+            sample_steps=8,
+            temperature=1.0,
+            seed=42,
+        )
+        assert len(sampled) == 2
+        for entry in sampled:
+            tids = entry["token_ids"]
+            assert MASK_TOKEN_ID not in tids
+            summed = DELTA_TABLE[np.asarray(tids, dtype=np.int64)].sum(axis=0)
+            assert np.array_equal(summed, hv_1)
+            assert int(logits_c.shape[-1]) == SAFE_VOCAB_SIZE
+
+
+def test_train_diffusion_pretrain_align_cli_and_tanimoto_purge_e2e(tmp_path: Path) -> None:
+    """Verify Tanimoto >= 0.70 purge, pretrain->align CLI over frozen WorldModel, & sampler."""
+    # Purge check: 4'-methylchrysin is >= 0.70 Tanimoto to chrysin; palmitic acid is < 0.70.
+    raw_df = pd.DataFrame(
+        [
+            {"smiles": CHRYSIN_SMILES},
+            {"smiles": "Cc1ccc(-c2cc(=O)c3c(O)cc(O)cc3o2)cc1"},  # >= 0.70 neighbor to Chrysin
+            {"smiles": PALMITIC_ACID_SMILES},
+            {"smiles": "Cn1c(=O)c2c(ncn2C)n(C)c1=O"},  # caffeine
+        ]
+    )
+    chrysin_c = canonicalize_mol_2d(CHRYSIN_SMILES)
+    assert chrysin_c is not None
+    purged = purge_diffusion_structures(
+        raw_df,
+        exclude_ik14s={chrysin_c.ik14},
+        exclude_smiles=[CHRYSIN_SMILES],
+        max_tanimoto=0.70,
+    )
+    purged_iks = set(purged["metric_ik14"].tolist())
+    assert chrysin_c.ik14 not in purged_iks
+    assert len(purged_iks) == 2
+
+    # Tiny prepared dataset + frozen WorldModel training.
+    mols_specs = [
+        (CHRYSIN_SMILES, "enveda-np-examples", 2, "[M+H]+"),
+        ("O=C(O)c1ccco1", "enveda-180", 2, "[M+H]+"),
+        ("O=C(O)c1cccs1", "enveda-180", 2, "[M+H]+"),
+        ("O=C(O)c1cccnc1", "enveda-180", 2, "[M+H]+"),
+        ("Cn1c(=O)c2c(ncn2C)n(C)c1=O", "riken", 3, "[M+H]+"),
+        (PALMITIC_ACID_SMILES, "riken", 2, "[M+H]+"),
+        ("O=c1ccc2ccc(O)cc2o1", "riken", 1, "[M+H]+"),
+        ("Oc1ccc(C=Cc2cc(O)cc(O)c2)cc1", "riken", 1, "[M+H]+"),
+        ("O=C(O)Cc1c[nH]c2ccccc12", "riken", 1, "[M+H]+"),
+        ("O=C1c2ccccc2C(=O)c2c1ccc(O)c2O", "riken", 1, "[M+H]+"),
+    ]
+    rows: list[dict[str, Any]] = []
+    for m_i, (smi, lib, n_spec, add) in enumerate(mols_specs):
+        canon = canonicalize_mol_2d(smi)
+        assert canon is not None
+        prec = float(neutral_mass_to_precursor_mz(canon.exact_neutral_mass, add))
+        for r_i in range(n_spec):
+            rows.append(
+                {
+                    "molecule_id": f"m_{m_i}",
+                    "spectrum_id": f"s_{m_i}_{r_i}",
+                    "ms2_mzs": [110.0, 153.02, prec],
+                    "ms2_normalized_intensities": [0.3, 0.5, 0.2],
+                    "base_peak_intensity": 5000.0,
+                    "adduct": add,
+                    "ionization_mode": "positive",
+                    "instrument_type": "Bruker timsTOF",
+                    "precursor_mz": prec,
+                    "collision_energy_ev": [20.0],
+                    "collision_energy_orig": "20",
+                    "collision_energy_orig_units": "eV",
+                    "normalized_smiles": smi,
+                    "ingest_lib": lib,
+                    "precursor_error_ppm": 2.0,
+                }
+            )
+    raw_pq = tmp_path / "train.parquet"
+    pd.DataFrame(rows).to_parquet(raw_pq, index=False)
+
+    prep_dir = tmp_path / "prepared"
+    run_prepare_data(
+        input_parquet=raw_pq,
+        out_dir=prep_dir,
+        curation_cfg=CurationConfig(),
+        splits_cfg=Splits3TierConfig(val_class2_target=2, lockbox_np_target=1),
+        seed=42,
+        build_lmdb=True,
+        k_max=128,
+    )
+
+    wm_dir = tmp_path / "wm_stage_a"
+    wm_cfg = load_config(
+        task_config_path=CONFIGS_DIR / "models" / "world_model_stage_a.yaml",
+        base_config_path=CONFIGS_DIR / "base.yaml",
+        overrides=[
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.d_pair=16",
+            "model.n_spec_layers=2",
+            "model.d_ff_spec=128",
+            "model.pair_update_layers=[0]",
+            "model.adaln_rank=16",
+            "model.num_slots_kq=2",
+            "model.d_ff_comp=128",
+            "model.n_set_layers=2",
+            "model.d_ff_set=128",
+            "model.n_graph_layers=2",
+            "model.d_ff_graph=128",
+            "model.d_edge_graph=16",
+            "model.n_fwd_layers=2",
+            "model.d_ff_fwd=128",
+            "model.adaln_rank_fwd=16",
+            "model.xspec_hidden=64",
+            "train.epochs=1",
+            "train.batch_size_mol=4",
+            "train.precision=fp32",
+            "train.compile_model=false",
+            "train.k_max=128",
+            "train.v_max=32",
+            "train.e_max=64",
+        ],
+        config_cls=WorldModelTaskConfig,
+    )
+    run_train_world_model(prep_dir, wm_dir, task_cfg=wm_cfg, resume="none", device_str="cpu")
+    wm_ckpt = wm_dir / "best.pt"
+    wm_sha_before = hashlib.sha256(wm_ckpt.read_bytes()).hexdigest()
+
+    diff_pre_dir = tmp_path / "diff_pretrain"
+    rc_pre = cli.main(
+        [
+            "train-diffusion",
+            "--config",
+            str(CONFIGS_DIR / "models" / "safe_diffusion_pretrain.yaml"),
+            "--data-dir",
+            str(prep_dir),
+            "--out",
+            str(diff_pre_dir),
+            "--resume",
+            "none",
+            "--device",
+            "cpu",
+            "--override",
+            "model.d_model=48",
+            "model.n_heads=4",
+            "model.n_layers=2",
+            "model.d_ff=96",
+            "model.adaln_rank=24",
+            "model.d_mol=64",
+            "model.max_seq_len=96",
+            "train.epochs=1",
+            "train.batch_size=4",
+            "train.precision=fp32",
+            "train.sample_steps=4",
+            "train.val_eval_molecules=2",
+            "train.val_samples_per_mol=1",
+        ]
+    )
+    assert rc_pre == 0
+    assert (diff_pre_dir / "best.pt").is_file()
+    assert (diff_pre_dir / "safe_vocab.json").is_file()
+
+    diff_align_dir = tmp_path / "diff_align"
+    rc_align = cli.main(
+        [
+            "train-diffusion",
+            "--config",
+            str(CONFIGS_DIR / "models" / "safe_diffusion_align.yaml"),
+            "--world-model-config",
+            str(CONFIGS_DIR / "models" / "world_model_stage_a.yaml"),
+            "--world-model-ckpt",
+            str(wm_ckpt),
+            "--world-model-override",
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.d_pair=16",
+            "model.n_spec_layers=2",
+            "model.d_ff_spec=128",
+            "model.pair_update_layers=[0]",
+            "model.adaln_rank=16",
+            "model.num_slots_kq=2",
+            "model.d_ff_comp=128",
+            "model.n_set_layers=2",
+            "model.d_ff_set=128",
+            "model.n_graph_layers=2",
+            "model.d_ff_graph=128",
+            "model.d_edge_graph=16",
+            "model.n_fwd_layers=2",
+            "model.d_ff_fwd=128",
+            "model.adaln_rank_fwd=16",
+            "model.xspec_hidden=64",
+            "--data-dir",
+            str(prep_dir),
+            "--out",
+            str(diff_align_dir),
+            "--init-ckpt",
+            str(diff_pre_dir / "best.pt"),
+            "--resume",
+            "none",
+            "--device",
+            "cpu",
+            "--override",
+            "model.d_model=48",
+            "model.n_heads=4",
+            "model.n_layers=2",
+            "model.d_ff=96",
+            "model.adaln_rank=24",
+            "model.d_mol=64",
+            "model.max_seq_len=96",
+            "train.epochs=1",
+            "train.batch_size=4",
+            "train.precision=fp32",
+            "train.sample_steps=4",
+            "train.val_eval_molecules=2",
+            "train.val_samples_per_mol=1",
+        ]
+    )
+    assert rc_align == 0
+    assert hashlib.sha256(wm_ckpt.read_bytes()).hexdigest() == wm_sha_before
+    assert (diff_align_dir / "best.pt").is_file()
+    assert (diff_align_dir / "safe_diffusion_best.safetensors").is_file()
+    summary_raw = (diff_align_dir / "diffusion_summary.json").read_text(encoding="utf-8")
+    diff_summary = json.loads(summary_raw)
+    assert diff_summary["stage"] == "align"
+    assert diff_summary["epochs_completed"] == 1
+    assert "yield_gate" in diff_summary
+
+    # Verify SafeDiffusionSampler integrates into Torch-free EngineCGenerator.
+    loaded_cfg = SafeDiffusionConfig.model_validate(
+        torch.load(diff_align_dir / "best.pt", map_location="cpu", weights_only=False)[
+            "model_config"
+        ]
+    )
+    dec = SafeDiffusionDecoder(loaded_cfg)
+    dec.load_state_dict(
+        torch.load(diff_align_dir / "best.pt", map_location="cpu", weights_only=False)[
+            "model_state_dict"
+        ],
+        strict=True,
+    )
+    sampler = SafeDiffusionSampler(dec, sample_steps=4)
+    gen = EngineCGenerator(AnalogEditsConfig(c2_samples_per_formula=2))
+    cands = gen.generate_candidates(
+        seeds=[CHRYSIN_SMILES],
+        target_formulas=["C15H10O5"],
+        neutral_mass=270.0528,
+        z_mol=np.zeros((64,), dtype=np.float32),
+        fp_logits=np.zeros((FP_TOTAL_BITS,), dtype=np.float32),
+        c2_sampler=sampler,
+    )
+    assert any(c.route_source == "engine_c1" for c in cands)
+
 
