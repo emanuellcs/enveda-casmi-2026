@@ -223,7 +223,9 @@ def merge_candidate_routes(
                 if cand.fp_llr_blk == 0.0
                 else max(cand.fp_llr_blk, float(cb.fp_llr_blk))
             )
-        cand.log_bio_prior = _merge_scalar_max(cand.log_bio_prior, cb.log_bio_prior, SENTINEL_NON_DB)
+        cand.log_bio_prior = _merge_scalar_max(
+            cand.log_bio_prior, cb.log_bio_prior, SENTINEL_NON_DB
+        )
         cand.np_likeness = float(cb.np_likeness)
         cand.sa_score = float(cb.sa_score)
         cand.prec_abs_ppm_err = float(abs(cb.ppm_error))

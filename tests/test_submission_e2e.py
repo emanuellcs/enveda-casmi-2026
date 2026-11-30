@@ -45,14 +45,23 @@ def _build_synthetic_e2e_workspace(tmp_path: Path) -> dict[str, Path | object]:
     wm_cfg = WorldModelConfig(
         d_model=64,
         n_heads=4,
-        n_layers=2,
-        d_ff=128,
-        peak_layers=2,
-        bag_layers=1,
-        graph_layers=2,
-        fwd_layers=2,
+        d_pair=16,
+        n_spec_layers=2,
+        d_ff_spec=128,
+        pair_update_layers=(0,),
+        adaln_rank=32,
+        d_ff_comp=128,
+        n_set_layers=1,
+        d_ff_set=128,
+        n_graph_layers=2,
+        d_ff_graph=128,
+        d_edge_graph=16,
+        n_fwd_layers=1,
+        d_ff_fwd=128,
+        adaln_rank_fwd=32,
         fp_bits=4096,
         aux_dim=32,
+        xspec_hidden=64,
         dropout=0.0,
     )
     fh_cfg = FormulaHeadConfig(
@@ -203,7 +212,9 @@ def _build_synthetic_e2e_workspace(tmp_path: Path) -> dict[str, Path | object]:
     rr_dir = tmp_path / "reranker"
     reranker.save(rr_dir)
     alloc_path = tmp_path / "allocator_config.json"
-    alloc_path.write_text(json.dumps(SlotAllocatorConfig().model_dump(mode="json")), encoding="utf-8")
+    alloc_path.write_text(
+        json.dumps(SlotAllocatorConfig().model_dump(mode="json")), encoding="utf-8"
+    )
 
     return {
         "wm_cfg": wm_cfg,

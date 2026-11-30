@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -422,10 +421,11 @@ class Stage3MetaReranker:
                 weighted_sum += w3 * _logit_clip(p_mlp)
                 active_w += w3
 
-        if active_w <= 0.0:
-            raw = np.zeros((n,), dtype=np.float64)
-        else:
-            raw = weighted_sum / active_w
+        raw = (
+            np.zeros((n,), dtype=np.float64)
+            if active_w <= 0.0
+            else weighted_sum / active_w
+        )
 
         p_absent = none_prob_sum / float(none_cnt) if none_cnt > 0 else 0.5
         return raw, float(p_absent)

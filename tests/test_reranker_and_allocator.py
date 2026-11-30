@@ -13,7 +13,7 @@ from specworld.chemistry.canonicalize import canonicalize_mol_2d
 from specworld.chemistry.formula import parse_formula
 from specworld.chemistry.subformula_basis import DELTA_H_VALUES
 from specworld.data.preprocess import preprocess_spectrum
-from specworld.data.schema import CurationConfig, encode_base_peak_feats
+from specworld.data.schema import CurationConfig, encode_base_peak_feats, parse_collision_energy
 from specworld.data.splits import SplitLeakageError
 from specworld.models.layers import WorldModelConfig
 from specworld.models.world_model import UnifiedWorldModel
@@ -58,14 +58,23 @@ def _mini_wm_config() -> WorldModelConfig:
     return WorldModelConfig(
         d_model=64,
         n_heads=4,
-        n_layers=2,
-        d_ff=128,
-        peak_layers=2,
-        bag_layers=1,
-        graph_layers=2,
-        fwd_layers=2,
+        d_pair=16,
+        n_spec_layers=2,
+        d_ff_spec=128,
+        pair_update_layers=(0,),
+        adaln_rank=32,
+        d_ff_comp=128,
+        n_set_layers=1,
+        d_ff_set=128,
+        n_graph_layers=2,
+        d_ff_graph=128,
+        d_edge_graph=16,
+        n_fwd_layers=1,
+        d_ff_fwd=128,
+        adaln_rank_fwd=32,
         fp_bits=4096,
         aux_dim=32,
+        xspec_hidden=64,
         dropout=0.0,
     )
 
@@ -77,6 +86,7 @@ def _make_bag_dict(smiles: str, adduct: str = "[M+H]+") -> tuple[dict[str, objec
     mzs = np.array([prec_mz - 42.0106, prec_mz - 18.0106, prec_mz], dtype=np.float64)
     ints = np.array([0.4, 0.7, 1.0], dtype=np.float64)
     proc = preprocess_spectrum(mzs, ints, precursor_mz=prec_mz, cfg=CurationConfig())
+    ce_parsed = parse_collision_energy([20.0], "20 eV", "eV", precursor_mz=proc.precursor_mz)
     sp_dict: dict[str, object] = {
         "mzs": proc.mzs,
         "intensities": proc.intensities,
@@ -86,9 +96,9 @@ def _make_bag_dict(smiles: str, adduct: str = "[M+H]+") -> tuple[dict[str, objec
         "cond_adduct": get_adduct_id(adduct),
         "cond_pol": 0,
         "cond_inst": 0,
-        "ce_values": np.array([20.0, 0.0, 0.0, 0.0], dtype=np.float32),
-        "ce_mask": np.array([True, False, False, False], dtype=bool),
-        "ce_flags": np.array([0.0, 0.0, 0.0], dtype=np.float32),
+        "ce_values": ce_parsed.ce_values,
+        "ce_mask": ce_parsed.ce_mask,
+        "ce_flags": ce_parsed.ce_flags,
         "base_peak_feats": encode_base_peak_feats(1.0e5),
         "precursor_mz": float(proc.precursor_mz),
         "quality_weight": float(proc.quality_weight),
@@ -281,6 +291,22 @@ def _build_synthetic_cv_bags(n_bags: int = 24) -> list[RerankerBagSample]:
         "c1ccncc1",
         "Fc1ccccc1C(=O)O",
         "O=C(O)c1ccccc1",
+        "Fc1ccc(O)cc1",
+        "FC(F)(F)c1ccccc1",
+        "CC(C)CC(=O)O",
+        "CCc1ccccc1",
+        "COc1ccccc1",
+        "Nc1ccccc1",
+        "CC1CCC(C)CC1",
+        "c1ccc2ccccc2c1",
+        "O=C1CCCC1",
+        "O=C1CCCCC1",
+        "CC(=O)N",
+        "CCCC(=O)O",
+        "CC1CCCCC1",
+        "Cc1ccc(O)cc1",
+        "CC(=O)c1ccccc1",
+        "Oc1ccc2ccccc2c1",
     ]
     canons = [canonicalize_mol_2d(s) for s in pool_smiles]
     assert all(c is not None for c in canons)
@@ -366,6 +392,22 @@ def test_reranker_anti_leakage_fit_save_load_and_listnet_none(tmp_path: Path) ->
         rr = Stage3MetaReranker(MetaRerankerConfig(n_folds=3, lgb_n_estimators=10, mlp_epochs=2))
         with pytest.raises(SplitLeakageError):
             rr.fit([*bags, bad_bag])
+
+    # Conflicting cluster_id on identical metric_ik14 across folds must raise SplitLeakageError.
+    dup_ik_bag = RerankerBagSample(
+        molecule_id="DUP_MOL",
+        metric_ik14=bags[0].metric_ik14,
+        split="val_class1a_dev",
+        candidate_ik14s=bags[0].candidate_ik14s,
+        candidate_smiles=bags[0].candidate_smiles,
+        features=bags[0].features,
+        labels=bags[0].labels,
+        cluster_id="CONFLICTING_CLUSTER",
+    )
+    # With 3 unique groups and n_folds=3, GroupKFold separates bags[0] and dup_ik_bag across folds.
+    rr_dup = Stage3MetaReranker(MetaRerankerConfig(n_folds=3, lgb_n_estimators=10, mlp_epochs=2))
+    with pytest.raises(SplitLeakageError):
+        rr_dup.fit([bags[0], bags[1], dup_ik_bag])
 
     cfg = MetaRerankerConfig(
         n_folds=3,

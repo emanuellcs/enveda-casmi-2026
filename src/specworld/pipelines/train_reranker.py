@@ -123,6 +123,8 @@ def load_reranker_bags(path: str | Path) -> list[RerankerBagSample]:
                 n_c = len(row.candidate_ik14s)
                 feat_mat = feat_mat.reshape(n_c, STAGE3_NUM_FEATURES)
             nc_val = getattr(row, "novelty_class", None)
+            cid_raw = getattr(row, "cluster_id", None)
+            tf_raw = getattr(row, "true_formula", None)
             bags.append(
                 RerankerBagSample(
                     molecule_id=str(row.molecule_id),
@@ -132,16 +134,8 @@ def load_reranker_bags(path: str | Path) -> list[RerankerBagSample]:
                     candidate_smiles=[str(x) for x in row.candidate_smiles],
                     features=feat_mat,
                     labels=np.asarray(row.labels, dtype=np.float32),
-                    cluster_id=(
-                        None
-                        if getattr(row, "cluster_id", None) is None
-                        else str(getattr(row, "cluster_id"))
-                    ),
-                    true_formula=(
-                        None
-                        if getattr(row, "true_formula", None) is None
-                        else str(getattr(row, "true_formula"))
-                    ),
+                    cluster_id=None if cid_raw is None else str(cid_raw),
+                    true_formula=None if tf_raw is None else str(tf_raw),
                     in_biocore=bool(getattr(row, "in_biocore", False)),
                     is_timstof=bool(getattr(row, "is_timstof", False)),
                     has_fluorine=bool(getattr(row, "has_fluorine", False)),
@@ -184,7 +178,14 @@ def _candidates_from_bag_sample(bag: RerankerBagSample) -> list[UnifiedCandidate
         in_b = bool(row[1] > 0.5)
         in_c1 = bool(row[2] > 0.5)
         in_c2 = bool(row[3] > 0.5)
-        origin = "engine_a" if in_a else ("engine_b" if in_b else ("engine_c2" if in_c2 else "engine_c1"))
+        if in_a:
+            origin = "engine_a"
+        elif in_b:
+            origin = "engine_b"
+        elif in_c2:
+            origin = "engine_c2"
+        else:
+            origin = "engine_c1"
         out.append(
             UnifiedCandidate(
                 metric_ik14=ik14,
@@ -254,14 +255,11 @@ def extract_reranker_bags_from_prepared(
     mol_meta: dict[str, dict[str, Any]] = {}
     for row in molecules_df.itertuples(index=False):
         ik = str(row.metric_ik14)
+        cid_val = getattr(row, "cluster_id", None)
         mol_meta[ik] = {
             "canonical_smiles": str(getattr(row, "canonical_smiles", "")),
             "molecular_formula": str(getattr(row, "molecular_formula", "")),
-            "cluster_id": (
-                None
-                if getattr(row, "cluster_id", None) is None
-                else str(getattr(row, "cluster_id"))
-            ),
+            "cluster_id": None if cid_val is None else str(cid_val),
             "in_biocore": bool(getattr(row, "in_biocore", False)),
             "has_fluorine": "F" in str(getattr(row, "molecular_formula", "")),
         }

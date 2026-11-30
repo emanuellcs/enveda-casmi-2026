@@ -61,7 +61,11 @@ from specworld.ranking.features import (
     verify_candidates_stage2b,
 )
 from specworld.ranking.reranker import SlotAllocatorConfig, Stage3MetaReranker
-from specworld.ranking.slot_allocator import AllocatedCandidate, allocate_top25_slots, apply_fallback_ladder
+from specworld.ranking.slot_allocator import (
+    AllocatedCandidate,
+    allocate_top25_slots,
+    apply_fallback_ladder,
+)
 from specworld.retrieval.analog_generator import (
     AnalogEditsConfig,
     EngineCCandidate,
@@ -199,7 +203,11 @@ def load_safe_sampler_checkpoint(
         else SafeDiffusionConfig()
     )
     t_cfg = raw.get("train_config", {}) if isinstance(raw, Mapping) else {}
-    arch = str(t_cfg.get("architecture", "diffusion")) if isinstance(t_cfg, Mapping) else "diffusion"
+    arch = (
+        str(t_cfg.get("architecture", "diffusion"))
+        if isinstance(t_cfg, Mapping)
+        else "diffusion"
+    )
     decoder: SafeDiffusionDecoder | SafeAutoregressiveDecoder
     if arch == "ar":
         decoder = SafeAutoregressiveDecoder(m_cfg).to(device)
@@ -650,7 +658,9 @@ def run_infer_phase1(
         "has_bit_priors": bit_priors is not None,
         "elapsed_sec": round(time.perf_counter() - t0, 3),
     }
-    (work_path / "phase1_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    (work_path / "phase1_manifest.json").write_text(
+        json.dumps(manifest, indent=2), encoding="utf-8"
+    )
     return manifest
 
 
@@ -814,7 +824,9 @@ def run_infer_shard(
             )
         else:
             if isinstance(sampler, SafeDiffusionSampler):
-                c2_cands = _run_c2_for_bag(item, sampler=sampler, bit_priors=bit_priors, inf_cfg=inf_cfg)
+                c2_cands = _run_c2_for_bag(
+                    item, sampler=sampler, bit_priors=bit_priors, inf_cfg=inf_cfg
+                )
                 cands = _merge_c2_into_candidates(
                     cands,
                     c2_cands=c2_cands,
@@ -823,6 +835,7 @@ def run_infer_shard(
                 )
 
             cands_top = _prelim_rank_candidates(cands)[: max(int(inf_cfg.stage2b_verify_top_m), 1)]
+            enable_cyc = reranker.cfg.enable_cycle_consistency if reranker else True
             verifs: dict[str, Stage2BVerificationResult] = verify_candidates_stage2b(
                 candidates=cands_top,
                 bag_spectra=item["bag_spectra"],
@@ -833,7 +846,7 @@ def run_infer_shard(
                 bit_priors=bit_priors,
                 batch_size=inf_cfg.stage2b_batch_size,
                 max_peaks=inf_cfg.max_peaks,
-                enable_cycle_consistency=(reranker.cfg.enable_cycle_consistency if reranker else True),
+                enable_cycle_consistency=enable_cyc,
                 use_amp_fp16=inf_cfg.use_fp16_gpu,
             )
 
@@ -850,7 +863,11 @@ def run_infer_shard(
                 # Physics-first heuristic score when no trained reranker is attached.
                 raw_h = np.array(
                     [
-                        (2.0 * verifs[c.metric_ik14].fwd_entropy_agg if c.metric_ik14 in verifs else 0.0)
+                        (
+                            2.0 * verifs[c.metric_ik14].fwd_entropy_agg
+                            if c.metric_ik14 in verifs
+                            else 0.0
+                        )
                         + (3.0 * c.lib_max_ent if c.route_in_engine_a else c.cos_zmol_zgraph)
                         for c in cands_top
                     ],

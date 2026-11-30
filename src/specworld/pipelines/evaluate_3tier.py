@@ -18,10 +18,10 @@ from specworld.config import PathsConfig, seed_everything
 from specworld.data.splits import (
     LOCKBOX_NP_SPLIT,
     LOCKBOX_TIMSTOF_SPLIT,
-    SplitLeakageError,
     VAL_CLASS1A_SPLIT,
     VAL_CLASS1B_SPLIT,
     VAL_CLASS2_3_SPLIT,
+    SplitLeakageError,
 )
 from specworld.models.formula_head import FormulaHeadConfig
 from specworld.models.layers import WorldModelConfig
