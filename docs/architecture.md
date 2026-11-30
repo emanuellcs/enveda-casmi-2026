@@ -7,8 +7,6 @@ For companion specifications covering schema contracts, graph/fingerprint encodi
 - [Workflows, Declarative Configuration, and Offline Deployment](workflows_and_configuration.md)
 - [Evaluation Report and Verification Protocol](evaluation_report.md)
 
----
-
 ## 1. Problem Formulation and End-to-End Architecture
 
 Given an unknown natural-product-like small molecule $`u`$ represented by an unordered bag of $`1 \le S_u \le 16`$ high-resolution Bruker timsTOF MS/MS spectra $`\mathcal{B}_u = \{s_1, \dots, s_{S_u}\}`$ across one or more ionization adducts and collision energies, the objective is to output up to $`25`$ ranked candidate SMILES maximizing expected **Mean Reciprocal Rank at 25** (`MRR@25`):
@@ -69,8 +67,6 @@ flowchart LR
     RET --> RANK
     RANK --> PIPE
 ```
-
----
 
 ## 2. Tandem Mass Spectrometry Physics, Adducts, and Signal Hygiene
 
@@ -139,8 +135,6 @@ I_0 = \frac{I_{\text{prec}}^{\text{raw}}}{I_{\text{prec}}^{\text{raw}} + I_{\tex
 w_{\text{qual}}(s) = \exp\!\left(-\frac{\max(0,\, |\text{ppm}_s| - 5.0)}{15.0}\right)
 ```
 
----
-
 ## 3. Stage 1 Consensus Mass and Cross-Attention Formula Engine
 
 Implemented in [formula.py](../src/specworld/chemistry/formula.py) and [formula_head.py](../src/specworld/models/formula_head.py):
@@ -167,15 +161,13 @@ Secondary mass clusters disagreeing by $`> 25\text{ ppm}`$ are retained as fallb
 3. **Formula Cross-Attention Head (`2,518,784` Params) and `Bio-Core+` Bypass**: Conditioning on frozen `z_mol` (`512`-dim) and `aux_preds` (`32`-dim), `FormulaCrossAttentionHead` (`d_head = 256`, `n_heads = 8`, `n_layers = 2`, `d_ff = 640`, `num_ctx_tokens = 4`, `dropout = 0.1`, temperature clamped to `[0.1, 10.0]`) cross-attends `4` learned context tokens against `32`-dim per-candidate formula feature vectors (`FORMULA_CAND_FEAT_DIM = 32` in `featurize_formula_candidate`):
    - **Dimensions `0..11`**: $`\log(1 + c_e)`$ across `ALL_FORMULA_ELEMENTS` (`C, H, N, O, P, S, F, Cl, Br, I, B, Si`).
    - **Dimensions `12..23`**: binary element presence indicators $`\mathbb{I}[c_e > 0]`$.
-   - **Dimensions `24..31`**: scaled signed mass residual $`\operatorname{clip}(\text{ppm} / \max(\sigma_{\text{ppm}}, 10), -5, 5)`$, unsigned $`|\text{ppm}|`$ ratio, MS2 intensity-weighted subformula coverage (`[0, 1]`), scaled subformula $`\text{ppm} / 20`$, normalized $`\text{RDBE} / 20`$, biological prior $`\log \pi_{\text{bio}} / 10`$, binary DB-union flag `from_db_union`, and Bernoulli element log-likelihood $`\ell_{\text{elem}} / 10`$ computed over `AUX_ELEMENTS` with probabilities clipped to `[1e-4, 1 - 1e-4]`:
+   - **Dimensions `24..31`**: scaled signed mass residual $`\text{clip}(\text{ppm} / \max(\sigma_{\text{ppm}}, 10), -5, 5)`$, unsigned $`|\text{ppm}|`$ ratio, MS2 intensity-weighted subformula coverage (`[0, 1]`), scaled subformula $`\text{ppm} / 20`$, normalized $`\text{RDBE} / 20`$, biological prior $`\log \pi_{\text{bio}} / 10`$, binary DB-union flag `from_db_union`, and Bernoulli element log-likelihood $`\ell_{\text{elem}} / 10`$ computed over `AUX_ELEMENTS` with probabilities clipped to `[1e-4, 1 - 1e-4]`:
 
 ```math
 P(f_c \mid \mathcal{B}_u) = \frac{\exp(s_c / T_f)}{\sum_{j} \exp(s_j / T_f)}, \qquad \ell_{\text{elem}}(f_c) = \sum_{e \in \text{AUX}} \left[ y_{c,e} \log p_e + (1 - y_{c,e}) \log(1 - p_e) \right]
 ```
 
 Adaptive propagation (`select_top_k_formulas`) selects $`K_f = 5`$ formulas for $`\hat{M}_u \le 500\text{ Da}`$ and $`K_f = 8`$ above $`500\text{ Da}`$ until cumulative posterior reaches `0.995` (minimum `3`, unless top-1 confidence exceeds `0.98`). Independently, Engine B performs an unconstrained `+-25 ppm` `Bio-Core+` bypass query eliminating high-mass Stage 1 formula misses.
-
----
 
 ## 4. Unified Bidirectional World Model (`68,820,934` Params)
 
@@ -302,7 +294,7 @@ Implemented in [forward_simulator.py](../src/specworld/models/forward_simulator.
 \hat{\mathbf{q}} = \left[\hat{p}_1^{\text{obs}}, \dots, \hat{p}_{N_{\text{obs}}}^{\text{obs}},\, \hat{p}_{\text{miss}},\, \hat{p}_{\text{unexp}}\right], \qquad \mathbf{y} = \left[y_1^{\text{obs}}, \dots, y_{N_{\text{obs}}}^{\text{obs}},\, 0,\, 1 - \rho_{\text{cov}}(s)\right]
 ```
 
-Applying stop-gradient Li et al. (2021) entropy exponent $`w_{\text{obs}} = \operatorname{clip}(0.25 + 0.25 S(\mathbf{y}_{\text{obs}}), 0.25, 1.0)`$ and the **zero-preserving shifted power transform** ($`\epsilon = 10^{-5}`$):
+Applying stop-gradient Li et al. (2021) entropy exponent $`w_{\text{obs}} = \text{clip}(0.25 + 0.25 S(\mathbf{y}_{\text{obs}}), 0.25, 1.0)`$ and the **zero-preserving shifted power transform** ($`\epsilon = 10^{-5}`$):
 
 ```math
 \tilde{q}_i = \frac{(\hat{q}_i + \epsilon)^{w_{\text{obs}}} - \epsilon^{w_{\text{obs}}}}{\sum_j \left[(\hat{q}_j + \epsilon)^{w_{\text{obs}}} - \epsilon^{w_{\text{obs}}}\right]}
@@ -319,8 +311,6 @@ At **Stage 2B inference** ([features.py](../src/specworld/ranking/features.py)),
 2. **Symmetric Mass-Bucketed InfoNCE ($`\mathcal{L}_{\text{CL}}`$)**: Minibatches pack $`4\text{ to }8`$ structural isomers per formula/$`\pm 15\text{ ppm}`$ mass bucket (`hard_negatives.py`), computing bidirectional contrastive loss between $`\mathbf{z}_{\text{mol}}`$ and $`\mathbf{z}_{\text{graph}}`$ (augmented with an optional stop-grad `Bio-Core+` queue in Stage B and `0.1` single-spectrum alignment).
 3. **Weighted 4096-Bit Fingerprint Loss ($`\mathcal{L}_{\text{fp}}`$)**: Bit-weighted BCE with $`w_d = \min(5.0, \sqrt{(1 - \pi_d)/(\pi_d + 10^{-4})})`$.
 4. **EMA Cross-Spectrum Prediction ($`\mathcal{L}_{\text{xspec}}`$) & Auxiliary Loss ($`\mathcal{L}_{\text{aux}}`$)**: Predicts held-out EMA single-spectrum latents ($`\beta_{\text{EMA}} = 0.996`$) on $`S_u \ge 2`$ bags alongside 32-dim element/descriptor targets.
-
----
 
 ## 5. Three Candidate Engines and Safe Generative Synthesis
 
@@ -343,8 +333,6 @@ Applying `51` curated bidirectional enzymatic SMARTS transformations plus up to 
   - Whenever $`m = \sum_e R_e`$, masks all zero-atom syntax/ring tokens.
   - Whenever $`\sum_e R_e = 0`$, masks all heavy-atom tokens and permits termination.
   This guarantees **100% heavy-atom stoichiometry exactness and zero deadlocks** across arbitrary random target formulas (`test_analog_and_safe.py`).
-
----
 
 ## 6. Stage 3 Meta-Reranker (`28` Features) and Hierarchical Top-25 Allocator
 
@@ -370,10 +358,10 @@ P(\text{cand}_i \mid \mathcal{P}_u) = \frac{\exp(\ell_i)}{\exp(\ell_{\text{NONE}
 Blended ensemble logits $`s_i`$ are calibrated on out-of-fold validation predictions using `PlattCalibrator` (`calibration_lr = 0.05`, `calibration_steps = 200`), minimizing binary cross-entropy with $`10^{-3}(w^2 + b^2)`$ L2 regularization ($`w \ge 10^{-3}`$):
 
 ```math
-p_{\text{cal}}(s_i) = \sigma\!\left(w \cdot \operatorname{clip}\!\left(\frac{s_i - \mu}{\max(\sigma_s, 10^{-8})},\, -15,\, 15\right) + b\right)
+p_{\text{cal}}(s_i) = \sigma\!\left(w \cdot \text{clip}\!\left(\frac{s_i - \mu}{\max(\sigma_s, 10^{-8})},\, -15,\, 15\right) + b\right)
 ```
 
-Finally, [slot_allocator.py](../src/specworld/ranking/slot_allocator.py) modulates base novelty class priors $`(p_1, p_2, p_3)`$ dynamically per bag using strongest Engine A Flash Entropy $`S_{\text{ent}} = \max_{c \in \text{EngA}} \text{ent}(c)`$ (`lib_max_ent`) and $`a_{\text{abs}} = \operatorname{clip}(P(\text{NONE} \mid \mathcal{P}_u), 0, 1)`$. Letting $`a_{\text{boost}} = \sigma(7.0\,(S_{\text{ent}} - 0.65))`$ when Engine A candidates exist (else `0.05`):
+Finally, [slot_allocator.py](../src/specworld/ranking/slot_allocator.py) modulates base novelty class priors $`(p_1, p_2, p_3)`$ dynamically per bag using strongest Engine A Flash Entropy $`S_{\text{ent}} = \max_{c \in \text{EngA}} \text{ent}(c)`$ (`lib_max_ent`) and $`a_{\text{abs}} = \text{clip}(P(\text{NONE} \mid \mathcal{P}_u), 0, 1)`$. Letting $`a_{\text{boost}} = \sigma(7.0\,(S_{\text{ent}} - 0.65))`$ when Engine A candidates exist (else `0.05`):
 
 ```math
 \tilde{w}_1 = \max\!\left(p_1 (0.2 + 2.5\,a_{\text{boost}})(1.1 - 0.5\,a_{\text{abs}}),\, 10^{-3}\right), \quad \tilde{w}_2 = \max\!\left(p_2 (1.0 + 0.3\,a_{\text{abs}}),\, 10^{-3}\right), \quad \tilde{w}_3 = \max\!\left(p_3 (0.9 + 0.6\,a_{\text{abs}}),\, 10^{-3}\right)
@@ -386,8 +374,6 @@ P(G_c \mid \mathcal{B}_u) \propto P(F(G_c) \mid \mathcal{B}_u)\, P(\text{route}(
 ```
 
 applies RDKit `2026.03.3` `metric_ik14` deduplication, enforces mild tail hedging optimized via minimax MRR@25 across five prior mixes (`PRIOR_MIXES_5`), and fills any shortfalls deterministically using `apply_fallback_ladder`.
-
----
 
 ## 7. Phase-Separated Dual-T4 Offline Kaggle Inference
 
@@ -419,8 +405,6 @@ sequenceDiagram
 
 - **Turing `sm_75` (`fp16`) Safeguards**: CUDA inference runs inside `torch.amp.autocast("cuda", dtype=torch.float16)` with explicit `float32` Fourier/softmax/entropy math and automatic `fp32` fallback inside `SafeDiffusionSampler` if numerical instability occurs.
 - **5-Hour Watchdog & Guaranteed Completeness**: If wall time exceeds `watchdog_max_seconds` (`18000s`), shards transition remaining molecules gracefully to deterministic Stage 2A / Engine A ordering and `apply_fallback_ladder`, ensuring `100%` valid `25`-slot rows in `/kaggle/working/submission.csv`.
-
----
 
 ## 8. Scientific Literature Grounding
 

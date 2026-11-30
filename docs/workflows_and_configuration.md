@@ -2,8 +2,6 @@
 
 This document details the YAML configuration hierarchy, all 12 `specworld` CLI commands, open-licensed database indexing workflows, stage hyperparameter tables, native artifact serialization contracts, and cross-environment deployment instructions across local CPU Docker, Google Colab (Blackwell G4 / L4 fallback), and Kaggle's offline dual-T4 runtime.
 
----
-
 ## 0. End-to-End Training and Evaluation Lifecycle (P0 to P7)
 
 ```mermaid
@@ -19,8 +17,6 @@ flowchart TD
     P4 --> P7
     P7 --> KAG["Offline Kaggle Dual-T4 Inference: Phase I -> Shards -> submission.csv"]
 ```
-
----
 
 ## 1. Declarative YAML Configuration Hierarchy
 
@@ -72,8 +68,6 @@ Environment tokens `${SPECWORLD_DATA_DIR}` and `${SPECWORLD_OUT_DIR}` expand aut
 | **Stage 3 Reranker & Allocator** (`meta_reranker.yaml`) | `n_folds=5`, `top_k_stage2a=120`, `top_k_stage2b=40`, `stage2b_ppm_tol=15.0`, `stage2b_delta_h=-4..4`, `lgb_num_leaves=31`, `lgb_n_estimators=400`, `catboost_depth=6`, `catboost_iterations=400`, `mlp_hidden_dims=[128, 64]`, `blend_weights=[0.35, 0.25, 0.25, 0.15]`, `max_slots=25`, `mild_tail_floor_class1_low=0.03`, `mild_tail_floor_other=0.02`, `enable_minimax_hedge=true` |
 | **Dual-T4 Inference** (`kaggle_dual_t4.yaml`) | `engine_a_topk=40`, `engine_b_biocore_prefilter=120`, `engine_b_pubchem_prefilter=80`, `engine_b_topk=80`, `stage2b_verify_top_m=60`, `c2_samples_per_formula=32`, `c2_sample_steps=24`, `num_gpu_workers=2`, `omp_num_threads=2`, `watchdog_max_seconds=18000.0`, `use_fp16_gpu=true` |
 
----
-
 ## 2. Unified `specworld` CLI Reference (All 12 Subcommands)
 
 All orchestration entrypoints execute through [cli.py](../src/specworld/pipelines/cli.py) (`specworld <command> ...`):
@@ -114,8 +108,6 @@ specworld train-diffusion --config configs/models/safe_diffusion_pretrain.yaml \
   --structures-input "$SPECWORLD_DATA_DIR/prepared/molecules.parquet" --out "$SPECWORLD_OUT_DIR/safe_ar"
 ```
 
----
-
 ## 3. Open-Licensed Offline Database Assembly
 
 Milestone 1 constructs **`Bio-Core+`** strictly from open public chemical collections (COCONUT 2.0, LOTUS, ChEBI, NPAtlas, HMDB, ChEMBL, PubChemLite, and annotated PubChem). Non-public licensed resources (such as DrugBank) are excluded by policy.
@@ -123,8 +115,6 @@ Milestone 1 constructs **`Bio-Core+`** strictly from open public chemical collec
 1. **Standardization Filter**: Keep single-component organic structures after `standardize_external_smiles` in mass range $`[140, 1200]\text{ Da}`$, heavy-atom count $`|V| \le 112`$, and allowed alphabet `ALLOWED_ORGANIC_ELEMENTS = {C, H, N, O, P, S, F, Cl, Br, I, B, Si}`.
 2. **Compacted MMAP Storage (`BioCoreIndex`)**: Pack each unique `metric_ik14` into LMDB keyed by `(mass_bin_0p01Da, formula, metric_ik14)` storing canonical SMILES, `log_bio_prior`, `np_likeness`, 512-byte packed 4096-bit fingerprint, and `int8`-quantized $`z_{\text{graph}}`$, then compact via `mdb_copy -c` (`readonly=True, lock=False, readahead=False`) alongside an MMAP FAISS analog index (`IO_FLAG_MMAP | IO_FLAG_READ_ONLY`).
 3. **Decoupled Formula Table & Optional PubChem Tail (`PubChemShardStore`)**: `bio_pubchem_formulas.parquet` provides Stage 1 formula union candidates (`< 10 MB`), while [structure_index.py](../src/specworld/retrieval/structure_index.py) defines a stable 256-shard interface keyed deterministically by `hashlib.blake2b(formula, digest_size=1)` (`top1024_bit_indices`) so expanded PubChem coverage attaches without code changes.
-
----
 
 ## 4. Environment Deployment Guides
 

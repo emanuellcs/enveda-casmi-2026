@@ -1,10 +1,16 @@
 # specworld: Bidirectional World Model for Enveda CASMI 2026
 
-> **Abstract**: `specworld` is an original, physics-grounded Python 3.12 scientific machine learning framework for 2D small-molecule structure elucidation from high-resolution LC-MS/MS spectra, engineered from first principles for the **Enveda CASMI 2026** challenge. By integrating a `68,820,934`-parameter bidirectional world model (sub-mDa pairwise $`\Delta m/z`$ encoder, set fusion, cleavage-aware 2D graph transformer, and Numba subformula-basis forward fragmentation simulator) with multi-route candidate synthesis (cross-adduct Engine A library search, open-licensed `Bio-Core+` Engine B retrieval, and formula-delta SMARTS/MMP edits paired with deadlock-free formula-constrained SAFE diffusion in Engine C), `specworld` ranks unified candidates via out-of-fold meta-reranking and minimax-hedged Top-25 allocation for `MRR@25`.
+## Abstract
 
-The system couples a **`68,820,934`-parameter Unified Bidirectional World Model** (pairwise $`\Delta m/z`$ peak encoder, multi-spectrum set fusion transformer, cleavage-aware 2D molecular graph backbone, and Numba-accelerated hierarchical subformula-basis forward fragmentation simulator) with three complementary retrieval and synthesis routes: cross-adduct spectral library search (**Engine A**), open-licensed `Bio-Core+` structure retrieval with extensible PubChem shards (**Engine B**), and formula-delta-directed enzymatic/MMP analog editing paired with deadlock-free formula-constrained SAFE generation (**Engine C**). All candidates undergo physical forward verification, cluster-disjoint meta-reranking with an explicit absence logit, and minimax-hedged Top-25 submission allocation targeting Mean Reciprocal Rank at 25 (`MRR@25`).
+`specworld` is an original, physics-grounded Python 3.12 scientific machine learning framework for 2D small-molecule structure elucidation from high-resolution LC-MS/MS spectra, engineered from first principles for the **Enveda CASMI 2026** challenge. The architecture integrates a **`68,820,934`-parameter Unified Bidirectional World Model** (combining a sub-mDa pairwise $`\Delta m/z`$ peak transformer, multi-spectrum set fusion transformer, cleavage-aware 2D molecular graph backbone, and Numba-accelerated hierarchical subformula-basis forward fragmentation simulator) with three complementary candidate retrieval and generative synthesis routes: cross-adduct spectral library search (**Engine A**), open-licensed `Bio-Core+` database retrieval with extensible PubChem shards (**Engine B**), and formula-delta-directed enzymatic/MMP analog editing coupled with deadlock-free formula-constrained SAFE discrete diffusion (**Engine C**). Unified candidates undergo physical forward spectrum simulation (`Stage 2B`), out-of-fold cluster-disjoint meta-reranking with an explicit `NONE` absence logit (`Stage 3`), and minimax-hedged Top-25 slot allocation maximizing Mean Reciprocal Rank at 25 (`MRR@25`).
 
----
+## Background: Enveda CASMI 2026
+
+The **Critical Assessment of Small Molecule Identification (CASMI)** benchmark evaluates automated computational methods for elucidating unknown chemical structures directly from tandem mass spectrometry (MS/MS) measurements. Sponsored by Enveda, **Enveda CASMI 2026** specifically targets blind **2D small-molecule structure elucidation** from high-resolution **Bruker timsTOF** LC-MS/MS spectra of natural-product-like metabolites and bioactive compounds, addressing three structural bottlenecks that defeat single-paradigm library matching:
+
+- **Multi-Spectrum Query Bags Across Ionization Conditions**: Each unknown test compound $`u`$ is presented as an unordered bag of $`1 \le S_u \le 16`$ MS/MS spectra acquired across varying single or merged collision energies and `10` distinct positive and negative adduct species (`[M+H]+`, `[M+NH4]+`, `[M-H2O+H]+`, `[M-2H2O+H]+`, `[M+Na]+`, `[M+K]+`, `[M-H]-`, `[M-H2O-H]-`, `[M+CH2O2-H]-`, and `[M+Cl]-`).
+- **Three Unobserved Molecular Novelty Regimes**: Evaluation spans known reference molecules appearing in spectral libraries (**Class 1**), known natural products cataloged in public chemical databases yet absent from reference MS/MS libraries (**Class 2**), and uncataloged natural products or biosynthetic analogs absent from both spectral libraries and structure databases (**Class 3**).
+- **Deterministic 2D Scoring and Offline Submission Constraints**: Methods submit up to `25` ranked SMILES guesses per unknown molecule, graded by **Mean Reciprocal Rank at 25** (`MRR@25`) against ground truth using exact **`rdkit==2026.03.3`** stereo-stripped canonical tautomer InChIKey14 (`metric_ik14`) equality. Full end-to-end inference must execute deterministically inside Kaggle's `2x T4` runtime with internet access disabled (`internet=False`).
 
 ## System Overview
 
@@ -27,8 +33,6 @@ flowchart LR
 4. **Deadlock-Free Sequential Budget-Commit SAFE Generation**: Enforces hard elemental formula conservation across a fixed `128`-token atom-explicit SAFE vocabulary, achieving 100% heavy-atom exactness and zero deadlocks on de novo synthesis alongside `51` bidirectional enzymatic SMARTS rules and single-cut MMPs.
 5. **Anti-Leakage 3-Tier Validation & Phase-Separated Dual-T4 Orchestration**: Enforces automated `SplitLeakageError` gates across cluster-disjoint CV and untouched Lockbox splits, and separates Phase I CPU/MMAP retrieval from isolated Dual-T4 GPU subprocess workers (`OMP_NUM_THREADS=2`, 5h watchdog, atomic `.csv`/`.parquet` export).
 
----
-
 ## Documentation Index
 
 | Document | Scope and Technical Contents |
@@ -39,8 +43,6 @@ flowchart LR
 | [docs/evaluation_report.md](docs/evaluation_report.md) | Measured CPU benchmarks, 81-test automated invariant matrix, 3-tier & Lockbox isolation table, quantitative stage promotion gates, P4 controlled ablations, 200 CU budget, and Risk Register (`R-01`..`R-10`) |
 | [CITATION.cff](CITATION.cff) | Machine-readable Citation File Format (`1.2.0`) metadata |
 
----
-
 ## Measured Model Parameter Budgets (`configs/models/`)
 
 | Component | YAML Configuration | Exact Parameters |
@@ -49,8 +51,6 @@ flowchart LR
 | `FormulaCrossAttentionHead` (Stage 1 Formula Ranking) | [formula_head.yaml](configs/models/formula_head.yaml) | `2,518,784` |
 | `SafeDiffusionDecoder` / `SafeAutoregressiveDecoder` (Route C2) | [safe_diffusion_pretrain.yaml](configs/models/safe_diffusion_pretrain.yaml) | `16,378,304` |
 | `Stage3MetaReranker` (`LGBM Cls + LambdaRank + CatBoost + ListNet-NONE`) | [meta_reranker.yaml](configs/ranking/meta_reranker.yaml) | `28` features, `5` mixes |
-
----
 
 ## Repository Structure
 
@@ -97,8 +97,6 @@ specworld/
     |-- workflows_and_configuration.md
     \-- assets/msmsspectrum.png
 ```
-
----
 
 ## Quickstart and Verification
 
@@ -152,16 +150,12 @@ docker run --rm --platform linux/amd64 --network=none \
 
 Stateless notebooks in [notebooks/colab_launcher.ipynb](notebooks/colab_launcher.ipynb) and [notebooks/kaggle_submission.ipynb](notebooks/kaggle_submission.ipynb) wrap these CLI commands for Google Colab (Blackwell G4 `sm_120` with `torch>=2.7.0` or L4 fallback) and Kaggle 2x T4 (`OMP_NUM_THREADS=2`, `/kaggle/input/datasets/metric/rdkit-2026-3-3-wheel` RDKit pin fallback).
 
----
-
 ## Scientific Governance and Reproducibility
 
 - **Deterministic Metric Canonicalization (`rdkit==2026.03.3`)**: Both `Dockerfile.dev` and `cli.py` enforce `assert_rdkit_version("2026.03.3")` paired with `seed_everything` (`42`), eliminating cross-version InChI/tautomer canonicalization drift between local training and Kaggle scoring.
 - **Strict Declarative Configuration**: All YAML configs validate against Pydantic v2 schemas configured with `ConfigDict(extra="forbid")` (`src/specworld/config.py`) before execution starts.
 - **Open-Licensed Chemical Priors (`Bio-Core+`)**: Reference databases incorporate open public resources (COCONUT 2.0, LOTUS, ChEBI, NPAtlas, HMDB, ChEMBL, PubChemLite, and annotated PubChem) while excluding proprietary datasets such as DrugBank by policy.
 - **Anti-Leakage Isolation & Safe Persistence**: Stage 3 models serialize natively without insecure pickle code (`.txt`, `.cbm`, `.pt`, `.safetensors`, `.json`) and enforce automated `SplitLeakageError` gates across cluster-disjoint CV and locked evaluation partitions (`--allow-lockbox`).
-
----
 
 ## Citation
 
@@ -170,8 +164,8 @@ Machine-readable metadata is provided in [CITATION.cff](CITATION.cff) (also acce
 ### BibTeX
 
 ```bibtex
-@software{custodio_silva_2026_specworld,
-  author       = {Custódio Silva, Emanuel Lázaro},
+@software{silva_2026_specworld,
+  author       = {Silva, Emanuel Lázaro Custódio},
   title        = {{specworld}: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS},
   month        = nov,
   year         = {2026},
@@ -183,34 +177,32 @@ Machine-readable metadata is provided in [CITATION.cff](CITATION.cff) (also acce
 
 ### APA (7th Edition)
 
-Custódio Silva, E. L. (2026). *specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS* (Version 0.1.0) [Computer software]. GitHub. https://github.com/emanuellcs/specworld
+Silva, E. L. C. (2026). *specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS* (Version 0.1.0) [Computer software]. GitHub. https://github.com/emanuellcs/specworld
 
 ### IEEE
 
-E. L. Custódio Silva, "specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS," version 0.1.0, Nov. 2026. [Online]. Available: https://github.com/emanuellcs/specworld
+E. L. C. Silva, "specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS," version 0.1.0, Nov. 2026. [Online]. Available: https://github.com/emanuellcs/specworld
 
 ### MLA (9th Edition)
 
-Custódio Silva, Emanuel Lázaro. *specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS*. Version 0.1.0, GitHub, Nov. 2026, https://github.com/emanuellcs/specworld.
+Silva, Emanuel Lázaro Custódio. *specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS*. Version 0.1.0, GitHub, Nov. 2026, https://github.com/emanuellcs/specworld.
 
 ### Chicago (17th Edition)
 
-Custódio Silva, Emanuel Lázaro. 2026. *specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS* (version 0.1.0). GitHub. https://github.com/emanuellcs/specworld.
+Silva, Emanuel Lázaro Custódio. 2026. *specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS* (version 0.1.0). GitHub. https://github.com/emanuellcs/specworld.
 
 ### RIS
 
 ```text
 TY  - COMP
 TI  - specworld: Physics-Grounded Bidirectional World Model and Hybrid Small-Molecule Structure Identification for LC-MS/MS
-AU  - Custódio Silva, Emanuel Lázaro
+AU  - Silva, Emanuel Lázaro Custódio
 PY  - 2026
 DA  - 2026/11/30
 VL  - 0.1.0
 UR  - https://github.com/emanuellcs/specworld
 ER  -
 ```
-
----
 
 ## License
 

@@ -2,8 +2,6 @@
 
 This reference specifies the low-level data structures, Parquet schemas, collision-energy parsers, molecular graph encodings, 4096-bit fingerprint contracts, cleavage-basis constraints, enzymatic/MMP transformation rules, SAFE vocabulary tables, and Kaggle submission validation invariants implemented in `specworld`. For high-level neural architecture and loss derivations, see [Architecture Monograph](architecture.md). For benchmark results and stop gates, see [Evaluation Report](evaluation_report.md).
 
----
-
 ## 1. Competition Parquet Schema and Metadata Normalization
 
 Raw spectra arrive via heterogeneous public and proprietary tables validated dynamically using `pyarrow.parquet.read_schema` in [schema.py](../src/specworld/data/schema.py) (`audit_parquet_schema`). Dynamic schema inspection replaces brittle fixed column-count checks because upstream metadata documentation inconsistently enumerates optional fields across training libraries.
@@ -47,7 +45,7 @@ Free-text `instrument_type` strings are normalized deterministically into `NUM_I
 Raw `base_peak_intensity` (`encode_base_peak_feats`) yields a `float32[2]` vector:
 
 ```math
-b_s = \begin{bmatrix} \operatorname{clip}\!\left(\frac{\log_{10}(\max(I_{\text{base}, s}, 1.0))}{7.0},\, 0.0,\, 2.0\right), & \mathbb{I}[I_{\text{base}, s} \text{ valid}] \end{bmatrix}
+b_s = \begin{bmatrix} \text{clip}\!\left(\frac{\log_{10}(\max(I_{\text{base}, s}, 1.0))}{7.0},\, 0.0,\, 2.0\right), & \mathbb{I}[I_{\text{base}, s} \text{ valid}] \end{bmatrix}
 ```
 
 Collision energies (`parse_collision_energy`, `CE_MAX_LEN = 8`) prefer `collision_energy_ev` and fall back to parsing `collision_energy_orig`. When `collision_energy_orig_units` specifies normalized collision energy (`NCE`), values are converted to laboratory-frame eV using Orbitrap NCE scaling (`from_nce = 1.0`):
@@ -57,8 +55,6 @@ E_{\text{lab}} = E_{\text{NCE}} \cdot \frac{m_{\text{prec}}}{500.0}
 ```
 
 If merged spectra exceed 8 collision energies, sorted values are uniformly subsampled onto `[0, 1, ..., 7]` preserving extrema, accompanied by boolean mask `ce_mask` (`bool[8]`) and indicator vector `ce_flags = [is_merged, ce_is_missing, from_nce]`.
-
----
 
 ## 2. Canonicalization, CODATA-2018 Masses, and Submission Contract
 
@@ -76,8 +72,6 @@ Every Kaggle submission exported via `format_submission_df` or `run_infer_merge`
 - Exact columns `molecule_id,smiles`, zero NaN/null values in either column, and exact 1-to-1 bijection with expected query `molecule_id` entries.
 - Semicolon-delimited ranked string per row containing between `1` and `25` non-empty, syntactically valid SMILES predictions.
 - Every predicted molecule inside `[rank 1 .. rank 25]` is deduplicated strictly by RDKit `2026.03.3` `metric_ik14`; any candidate pool shortfall is filled deterministically through `apply_fallback_ladder` ([slot_allocator.py](../src/specworld/ranking/slot_allocator.py)).
-
----
 
 ## 3. 2D Graph Featurization Contract (`graph_features.py`)
 
@@ -113,16 +107,14 @@ Implemented in `compute_aux_targets_32` inside [datasets.py](../src/specworld/da
 
 | Dimensions | Feature Block | Exact Formula in `compute_aux_targets_32` |
 | :---: | :--- | :--- |
-| `0..9` | Element Presence (`10`) | Binary indicator $`\mathbb{I}[c_e > 0]`$ for each $`e \in \text{AUX\_ELEMENTS}`$ |
+| `0..9` | Element Presence (`10`) | Binary indicator $`\mathbb{I}[c_e > 0]`$ for each $`e \in \text{AUX}`$ |
 | `10..19` | Log Element Counts (`10`) | Scaled multiplicity $`\log(1 + c_e)`$ across `AUX_ELEMENTS` |
 | `20..25` | Size & Ring Topology (`6`) | `n_heavy / 50.0`, `n_rings / 10.0`, `n_arom / 6.0`, `n_hbd / 10.0`, `n_hba / 15.0`, `n_rot / 15.0` |
 | `26..29` | Physicochemical Descriptors (`4`) | `tpsa / 200.0`, `fsp3` (`CalcFractionCSP3`), `rdbe / 20.0`, `qed_val` (`QED.qed(mol)`, fallback `0.5`) |
-| `30` | Normalized `sa_proxy` (`1`) | $`\operatorname{clip}((1.0 + 0.4\, n_{\text{rings}} + 0.1\, n_{\text{rot}} + \text{chiral\_proxy}) / 10.0,\, 0.0,\, 1.0)`$ |
-| `31` | Normalized `np_proxy` (`1`) | $`\operatorname{clip}(0.5 + 0.8\,(n_{\text{O}}/n_{\text{heavy}}) + 0.4\,f_{\text{sp}^3} - 0.5\,(n_{\text{N}}/n_{\text{heavy}}),\, 0.0,\, 1.0)`$ |
+| `30` | Normalized `sa_proxy` (`1`) | $`\text{clip}((1.0 + 0.4\, n_{\text{rings}} + 0.1\, n_{\text{rot}} + c_{\text{chiral}}) / 10.0,\, 0.0,\, 1.0)`$ |
+| `31` | Normalized `np_proxy` (`1`) | $`\text{clip}(0.5 + 0.8\,(n_{\text{O}}/n_{\text{heavy}}) + 0.4\,f_{\text{sp}^3} - 0.5\,(n_{\text{N}}/n_{\text{heavy}}),\, 0.0,\, 1.0)`$ |
 
-where `chiral_proxy` $`= 0.05\, n_{\text{rings}} + 0.04\, (n_{\text{heavy}} / \max(n_{\text{rings}} + 1.0,\, 1.0))`$. Dimensions `0..9` pass directly into `FormulaCrossAttentionHead` halogen gating and Bernoulli element log-likelihood scoring.
-
----
+where $`c_{\text{chiral}} = 0.05\, n_{\text{rings}} + 0.04\, (n_{\text{heavy}} / \max(n_{\text{rings}} + 1.0,\, 1.0))`$ (`chiral_proxy`). Dimensions `0..9` pass directly into `FormulaCrossAttentionHead` halogen gating and Bernoulli element log-likelihood scoring.
 
 ## 4. 4096-Bit Block Fingerprint Layout and Bayesian LLR Scoring
 
@@ -142,8 +134,6 @@ Using calibrated bit posteriors $`\hat{p}_{u, d}`$ (clamped to $`[0.01, 0.99]`$)
 ```
 
 To support extended `PubChemShardStore` tail screening in `stage2a_prefilter.py` without 4096-bit folding collisions, the `top1024_bit_indices` subset selects the highest mutual-information (or Bernoulli entropy) indices directly from the same 4096-bit head.
-
----
 
 ## 5. Subformula Basis Neutral Losses, Enzymatic SMARTS, and SAFE Vocabulary
 
@@ -183,11 +173,11 @@ Implemented in [analog_transforms.py](../src/specworld/chemistry/analog_transfor
 - Deterministic complexity and natural-product priors (`compute_sa_score`, `compute_np_likeness_and_bio_prior`, default gate $`\text{SA} \le 7.5`$) satisfy:
 
 ```math
-\text{SA}(G) = \operatorname{clip}\!\left(1.0 + 0.45\, n_{\text{rings}} + 0.1\, n_{\text{rot}} + 0.04 \frac{n_{\text{heavy}}}{\max(n_{\text{rings}} + 1,\, 1)} + 0.5\,(n_{\text{spiro}} + n_{\text{bridge}}) + 0.6\, n_{\text{macro}},\, 1.0,\, 10.0\right)
+\text{SA}(G) = \text{clip}\!\left(1.0 + 0.45\, n_{\text{rings}} + 0.1\, n_{\text{rot}} + 0.04 \frac{n_{\text{heavy}}}{\max(n_{\text{rings}} + 1,\, 1)} + 0.5\,(n_{\text{spiro}} + n_{\text{bridge}}) + 0.6\, n_{\text{macro}},\, 1.0,\, 10.0\right)
 ```
 
 ```math
-\text{NP}(G) = \operatorname{clip}\!\left(0.5 + 0.8\,\frac{n_{\text{O}}}{n_{\text{heavy}}} + 0.4\,f_{\text{sp}^3} - 0.5\,\frac{n_{\text{N}}}{n_{\text{heavy}}},\, 0.0,\, 1.0\right), \qquad \log \pi_{\text{bio}}(G) = \text{NP}(G) - 0.5
+\text{NP}(G) = \text{clip}\!\left(0.5 + 0.8\,\frac{n_{\text{O}}}{n_{\text{heavy}}} + 0.4\,f_{\text{sp}^3} - 0.5\,\frac{n_{\text{N}}}{n_{\text{heavy}}},\, 0.0,\, 1.0\right), \qquad \log \pi_{\text{bio}}(G) = \text{NP}(G) - 0.5
 ```
 
 where $`n_{\text{macro}}`$ counts rings exceeding `8` atoms.
@@ -207,13 +197,11 @@ Implemented in [safe_codec.py](../src/specworld/chemistry/safe_codec.py), `SAFE_
 
 Because every non-control token adds either `0` or exactly `1` heavy atom (`DELTA_TABLE`), the sequential budget-commit sampler in [safe_diffusion.py](../src/specworld/models/safe_diffusion.py) preserves 100% target heavy-atom formula exactness without deadlocks.
 
----
-
 ## 6. Spectral Similarity and Residual Physics Metrics (`spectral_metrics.py`)
 
 Implemented in `float64` precision inside [spectral_metrics.py](../src/specworld/chemistry/spectral_metrics.py), Engine A retrieval and Stage 2B forward scoring share identical deterministic definitions:
 
-1. **Entropy Power Weighting (`shannon_entropy`, `apply_entropy_weight`)**: Given positive normalized intensities $`\mathbf{p}`$ with Shannon entropy $`H(\mathbf{p}) = -\sum_{p_i > 0} p_i \ln p_i`$, spectra with $`H(\mathbf{p}) < 3.0`$ undergo power weighting with exponent $`w = \operatorname{clip}(0.25 + 0.25\, H(\mathbf{p}),\, 0.25,\, 1.0)`$ (otherwise $`\mathbf{p}`$ passes unchanged). When $`\epsilon > 0`$, the zero-preserving shifted transform keeps empty bins strictly at `0.0` while keeping derivatives finite near zero:
+1. **Entropy Power Weighting (`shannon_entropy`, `apply_entropy_weight`)**: Given positive normalized intensities $`\mathbf{p}`$ with Shannon entropy $`H(\mathbf{p}) = -\sum_{p_i > 0} p_i \ln p_i`$, spectra with $`H(\mathbf{p}) < 3.0`$ undergo power weighting with exponent $`w = \text{clip}(0.25 + 0.25\, H(\mathbf{p}),\, 0.25,\, 1.0)`$ (otherwise $`\mathbf{p}`$ passes unchanged). When $`\epsilon > 0`$, the zero-preserving shifted transform keeps empty bins strictly at `0.0` while keeping derivatives finite near zero:
 
 ```math
 \tilde{p}_i = \frac{\max\!\left((p_i + \epsilon)^w - \epsilon^w,\, 0.0\right)}{\sum_j \max\!\left((p_j + \epsilon)^w - \epsilon^w,\, 0.0\right)}
@@ -222,9 +210,9 @@ Implemented in `float64` precision inside [spectral_metrics.py](../src/specworld
 2. **Flash Spectral Entropy Similarity (`spectral_entropy_similarity`)**: Filters strictly positive peaks, applies `apply_entropy_weight`, and executes 1-to-1 greedy assignment `_greedy_assign_candidates` maximizing $`p_a q_b`$ (tie-breaking on smallest $`|m_b - m_a|`$) within tolerance $`\tau_{ab} = \max(\text{da}_{\min}, \text{ppm}_{\text{tol}} \cdot 10^{-6} \max(m_a, m_b))`$ (default `ppm_tol = 15.0`, `min_da_tol = 0.005`):
 
 ```math
-S_{\text{ent}}(\mathbf{p}, \mathbf{q}) = \operatorname{clip}\!\left(\frac{1}{\ln 4} \sum_{(a, b) \in \mathcal{M}} \left[ (p_a + q_b) \ln(p_a + q_b) - p_a \ln p_a - q_b \ln q_b \right],\, 0.0,\, 1.0\right)
+S_{\text{ent}}(\mathbf{p}, \mathbf{q}) = \text{clip}\!\left(\frac{1}{\ln 4} \sum_{(a, b) \in \mathcal{M}} \left[ (p_a + q_b) \ln(p_a + q_b) - p_a \ln p_a - q_b \ln q_b \right],\, 0.0,\, 1.0\right)
 ```
 
-3. **Shifted Modified Cosine (`modified_cosine_similarity`)**: L2-normalizes square-root intensities $`u_a \propto I_a^{0.5}`$ (`intensity_power = 0.5`), computes precursor shift $`\Delta_{\text{prec}} = m_{\text{prec},a} - m_{\text{prec},b}`$, searches shifts $`\{0.0\}`$ (if $`|\Delta_{\text{prec}}| \le \text{da}_{\min}`$) or $`\{0.0, \Delta_{\text{prec}}\}`$ via 1-to-1 greedy assignment, and returns $`\left(\operatorname{clip}\!\left(\sum_{(a,b) \in \mathcal{M}} u_a v_b,\, 0.0,\, 1.0\right),\, |\mathcal{M}|\right)`$.
+3. **Shifted Modified Cosine (`modified_cosine_similarity`)**: L2-normalizes square-root intensities $`u_a \propto I_a^{0.5}`$ (`intensity_power = 0.5`), computes precursor shift $`\Delta_{\text{prec}} = m_{\text{prec},a} - m_{\text{prec},b}`$, searches shifts $`\{0.0\}`$ (if $`|\Delta_{\text{prec}}| \le \text{da}_{\min}`$) or $`\{0.0, \Delta_{\text{prec}}\}`$ via 1-to-1 greedy assignment, and returns $`\left(\text{clip}\!\left(\sum_{(a,b) \in \mathcal{M}} u_a v_b,\, 0.0,\, 1.0\right),\, |\mathcal{M}|\right)`$.
 
 4. **Isotope-Excluded Unexplained Residual $`R(G)`$ (`unexplained_intensity_residual`)**: Filtering out isotope-flagged ions (`~iso_flags`), queries sorted `basis_mzs` (`> 0.0`) via binary search (`np.searchsorted`) and returns the total observed non-isotope intensity fraction lying strictly outside $`\max(\text{da}_{\min}, \text{ppm}_{\text{tol}} \cdot 10^{-6} m_i)`$ (`0.0` if no valid observed peaks remain, `1.0` if `basis_mzs` is empty).

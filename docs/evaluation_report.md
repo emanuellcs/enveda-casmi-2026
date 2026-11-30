@@ -2,8 +2,6 @@
 
 This technical report documents all empirical software/physics benchmarks measured directly inside `docker/Dockerfile.dev` (`Python 3.12.13`, `rdkit==2026.03.3`) separately from full-corpus GPU training, controlled ablations, and untouched Lockbox runs queued for Google Colab (G4/L4) and Kaggle (2x T4). No full-corpus or Lockbox scores are fabricated or extrapolated prior to training completion.
 
----
-
 ## 1. Verified Local CPU Benchmarks and Automated Audits (Measured)
 
 ### 1.1 Exact Parameter Inventory (`configs/models/*.yaml`)
@@ -50,8 +48,6 @@ All 13 CPU test modules run offline inside `docker/Dockerfile.dev` via `pytest -
 | [test_fingerprints_and_graph.py](../tests/test_fingerprints_and_graph.py) | `3` | 4096-bit block packing (`MORGAN_R2`, `MORGAN_R3`, `MACCS`, `RDKIT_PATH`), Top-1024 MI selection, canonical graph & SPD matrix symmetry |
 | [test_dependency_boundary.py](../tests/test_dependency_boundary.py) | `2` | AST audit proving zero `torch`, `lightning`, or `cuda` imports inside `src/specworld/chemistry/` |
 
----
-
 ## 2. Formal Evaluation Metrics and Leak-Free Validation Protocol
 
 ### 2.1 Primary Metric and Minimax Sensitivity Formulation
@@ -89,8 +85,6 @@ Leak-free separation is enforced in code rather than by convention alone:
 2. **Cluster-Disjoint Cross-Validation (`_group_keys_for_bags`)**: Stage 3 out-of-fold validation executes `GroupKFold(n_splits=5)` keyed strictly by structural `cluster_id` (falling back to canonical `metric_ik14` if missing), preventing close Tanimoto (`>= 0.70`) analogs from appearing in both calibration training and OOF folds.
 3. **Purged External Priors & Generative Seeds**: Validation Class 2/3 evaluation explicitly excludes true held-out `metric_ik14` targets from Engine A, removes Class 3 structures from Engine B, purges structural analogs (`Tanimoto >= 0.70`) from MMP rule mining, and trains Route C2 SAFE diffusion strictly on purged molecular pools.
 4. **Lockbox CLI Guard (`--allow-lockbox`)**: Both `lockbox_timstof` and `lockbox_np` remain skipped by `evaluate-3tier` unless `--allow-lockbox` is explicitly supplied during final P7 evaluation.
-
----
 
 ## 3. Full-Corpus Training, Lockbox, and Subgroup Scoreboards (Pending P1-P7)
 
@@ -139,8 +133,6 @@ Reproducible execution sequence:
 
 Per-adduct `MRR@25` and `Recall@25` will be logged automatically by `evaluate-3tier` across all 10 `TEST_CANONICAL_ADDUCTS`: `[M+H]+`, `[M+NH4]+`, `[M+H-H2O]+`, `[M+H-2H2O]+`, `[M+Na]+`, `[M+K]+`, `[M-H]-`, `[M-H2O-H]-`, `[M+FA-H]-` (alias of `[M+CH2O2-H]-`), and `[M+Cl]-`, enforcing the Risk R-10 monitor (`|gap vs [M+H]+| <= 0.15 MRR`).
 
----
-
 ## 4. Controlled P4 Ablations and Diagnostic Protocols
 
 ### 4.1 P4 Stratified 20% Subset Ablation Design
@@ -159,8 +151,6 @@ Executed for `5` epochs per variant on a fixed `20%` stratified training molecul
 After Stage B convergence, inspect `eval_predictions.parquet` on `val_class1a_dev` (`enveda-np-examples`) to audit:
 1. Observed target spectra vs Stage 2B simulated spectra (confirming `p_unexp` drop + renormalization fidelity, `delta_H in [-4, +4]` unexplained intensity residuals `R(G)`, and `q=1` adduct-carrier predictions on `[M+Na]+`/`[M+FA-H]-`).
 2. Learned pairwise sigmoid gates $`\sigma(W_g^{(h)} \text{LN}(p_{ij}))`$ across diagnostic neutral-loss differences (`18.0106 Da` $`\text{H}_2\text{O}`$, `27.9949 Da` $`\text{CO}`$, `42.0106 Da` $`\text{C}_2\text{H}_2\text{O}`$, `43.9898 Da` $`\text{CO}_2`$) and `+1`/`+2` isotope splittings.
-
----
 
 ## 5. Compute Schedule and Technical Risk Register
 
