@@ -7,6 +7,9 @@ name = "specworld"
 version = "0.1.0"
 description = "Physics-grounded bidirectional world model and hybrid structure identification package for Enveda CASMI 2026"
 readme = "README.md"
+authors = [
+    { name = "Emanuel Lázaro Custódio Silva" },
+]
 requires-python = ">=3.12,<3.13"
 license = {text = "Apache-2.0"}
 dependencies = [
@@ -54,6 +57,11 @@ dev = [
 
 [project.scripts]
 specworld = "specworld.pipelines.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/emanuellcs/specworld"
+Repository = "https://github.com/emanuellcs/specworld"
+Issues = "https://github.com/emanuellcs/specworld/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
