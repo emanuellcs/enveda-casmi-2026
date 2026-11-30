@@ -1,0 +1,54 @@
+reranker:
+  n_folds: 5
+  seed: 42
+  top_k_stage2a: 120
+  top_k_stage2b: 40
+  stage2b_ppm_tol: 15.0
+  stage2b_min_da_tol: 0.005
+  stage2b_delta_h_min: -4
+  stage2b_delta_h_max: 4
+  stage2b_batch_size: 32
+  stage2b_entropy_w: 0.75
+  stage2b_entropy_eps: 1.0e-5
+  enable_cycle_consistency: true
+  cycle_min_score_threshold: -1.0
+  use_lightgbm: true
+  use_catboost: true
+  use_listnet_mlp: true
+  lgb_num_leaves: 31
+  lgb_learning_rate: 0.03
+  lgb_n_estimators: 400
+  lgb_min_child_samples: 20
+  lgb_subsample: 0.85
+  lgb_colsample_bytree: 0.85
+  catboost_iterations: 400
+  catboost_depth: 6
+  catboost_learning_rate: 0.04
+  mlp_hidden_dims: [128, 64]
+  mlp_dropout: 0.15
+  mlp_epochs: 30
+  mlp_lr: 1.0e-3
+  mlp_weight_decay: 1.0e-4
+  mlp_batch_bags: 32
+  calibration_lr: 0.05
+  calibration_steps: 200
+  platt_prior_pos_rate: 0.10
+  blend_weights: [0.35, 0.25, 0.25, 0.15]
+
+allocator:
+  max_slots: 25
+  top_k_formulas: 5
+  high_mass_threshold: 500.0
+  high_mass_top_k_formulas: 8
+  formula_cum_prob_target: 0.995
+  formula_top1_early_stop: 0.98
+  formula_min_k: 3
+  mild_tail_floor_class1_low: 0.03
+  mild_tail_floor_other: 0.02
+  class1_low_floor_slots: 1
+  other_tail_floor_slots: 2
+  min_tail_slots_class2_and_3: true
+  tail_min_margin_ratio: 0.05
+  fallback_smiles: "CCO"
+  default_novelty_priors: [0.35, 0.40, 0.25]
+  enable_minimax_hedge: true

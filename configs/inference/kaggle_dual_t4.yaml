@@ -1,0 +1,25 @@
+inference:
+  max_peaks: 128
+  s_max: 16
+  top_k_formulas: 5
+  high_mass_top_k_formulas: 8
+  high_mass_threshold: 500.0
+  engine_a_topk: 40
+  engine_a_analog_seeds: 20
+  engine_b_biocore_prefilter: 120
+  engine_b_pubchem_prefilter: 80
+  engine_b_topk: 80
+  engine_c_seeds: 30
+  stage2b_verify_top_m: 60
+  stage2b_batch_size: 32
+  c2_batch_size: 32
+  c2_samples_per_formula: 32
+  c2_sample_steps: 24
+  num_gpu_workers: 2
+  omp_num_threads: 2
+  phase1_batch_size: 64
+  watchdog_max_seconds: 18000.0
+  shard_timeout_seconds: 18000.0
+  use_fp16_gpu: true
+  fallback_smiles: "CCO"
+  default_adduct_weight_timstof: true
