@@ -327,6 +327,21 @@ def test_infer_shard_watchdog_graceful_fallback(tmp_path: Path) -> None:
     )
     assert all(len(v) == 25 for v in parsed.values())
 
+    csv_out = tmp_path / "submission.csv"
+    run_infer_merge(
+        manifest_path=work_dir / "phase1_manifest.json",
+        shard_parquets=[shard_pq],
+        out_submission=csv_out,
+    )
+    assert csv_out.is_file()
+    csv_df = pd.read_csv(csv_out)
+    parsed_csv = validate_submission_df(
+        csv_df,
+        expected_molecule_ids=["MOL_PHENOL", "MOL_ASPIRIN", "MOL_PYRIDINE", "MOL_ANISALDEHYDE"],
+        max_rank=25,
+    )
+    assert all(len(v) == 25 for v in parsed_csv.values())
+
 
 def test_cli_exposes_pr09_subcommands(tmp_path: Path) -> None:
     parser = build_parser()

@@ -955,8 +955,11 @@ def run_infer_merge(
 
     out_path = Path(out_submission)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_sub = out_path.with_suffix(".parquet.tmp")
-    sub_df.to_parquet(tmp_sub, index=False)
+    tmp_sub = out_path.with_name(f"{out_path.name}.tmp")
+    if out_path.suffix.lower() == ".csv":
+        sub_df.to_csv(tmp_sub, index=False)
+    else:
+        sub_df.to_parquet(tmp_sub, index=False)
     os.replace(tmp_sub, out_path)
 
     report = {
